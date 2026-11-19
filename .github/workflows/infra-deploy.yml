@@ -101,8 +101,14 @@ jobs:
             for f in infra/scripts/*; do
               [ -f "$f" ] || continue
               base=$(basename "$f")
+              # Scripts ship with a .sh suffix, EXCEPT the secrets wrappers:
+              # units call them as bare `bws-env` / `bws-exec` (every ExecStart
+              # in infra/systemd/ does), so renaming one to match this filter
+              # would break all 16 units at 203/EXEC. Allow them by exact name
+              # rather than loosening the filter, so an accidental non-script
+              # file in infra/scripts/ is still refused.
               case "$base" in
-              *.sh) ;;
+              *.sh | bws-env | bws-exec) ;;
               *)
                 echo "  skipping $base (not a .sh script)"
                 continue

@@ -1,0 +1,218 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# bws-env — fetch semua secret milik satu aplikasi dari Bitwarden Secrets Manager (BWS)
+# dan keluarkan sebagai EnvironmentFile (format KEY=value, shell-quoted single-line).
+#
+# Mapping BWS key -> env:
+#   BWS key `<app>_database_url`  -> env `DATABASE_URL`
+#   BWS key `<app>_bot_tokens`    -> env `BOT_TOKENS`
+# (prefix `<app>_` di-strip, sisanya di-uppercase)
+#
+# Usage:
+#   bws-env <app> [--project <id>] [--out <path>]
+#
+# --out <path>: tulis ke file (mode 600, aman utk secret) bukan stdout.
+#               Dipakai dari systemd ExecStartPre=+ (root) biar EnvironmentFile=/run/<app>.env
+#
+# Token BWS diambil dari: env BWS_ACCESS_TOKEN > /etc/bws-token (root:root 600)
+#
+# Exit codes: 0 = sukses (file/stdout berisi), 1 = BWS fetch gagal (fail-fast),
+#             2 = usage, 3 = bws tidak ada
+#
+# ---------------------------------------------------------------------------
+# WHY THE RETRY POLICY LOOKS LIKE THIS (measured on this host, not assumed)
+#
+# api.bitwarden.com is Fastly. From this box the path to it is bimodal:
+#
+#   DNS            0.00s   (resolved by systemd-resolved, cached)
+#   TCP connect    0.36s   (stable)
+#   TLS + response 1.5s median, but 40-60% of calls take 9-37s
+#
+# The slow calls are not packet loss — TCPTimeouts/TCPLostRetransmit/SynRetrans
+# all stay at 0 across a slow fetch — and not our firewall, and not IPv6 (the
+# v6 path is dead on this host, but `bws` fails over to v4 correctly; blocking v6
+# changed the failure rate by nothing). The Fastly edge accepts the connection
+# and then stalls for tens of seconds before/while serving the body. Everything
+# else on this box (github, cloudflare, google) answers in <300ms, so this is
+# specific to the Bitwarden path, and it is not something this wrapper can fix.
+#
+# What that means for a retry policy:
+#
+#   * A 20s per-attempt timeout sat INSIDE the slow tail. Four attempts at 20s
+#     all landing in the tail is what killed pr-agent-worker at 17:19 — the unit
+#     spent 80s re-rolling a dice that was never going to come up in time, then
+#     exited 1 and paged the operator with "BWS unreachable?" while Bitwarden was
+#     answering fine. A single attempt with a 45s budget succeeds; the same call
+#     cut off at 20s fails. The timeout, not the network, was the bug.
+#   * Fixed 2s spacing re-fires into the same stall immediately, and 16 units on
+#     this host share one BWS project, so a burst is also how the 500-req/min
+#     limiter gets tripped. Backoff is exponential with jitter.
+#   * A TOTAL DEADLINE bounds the whole fetch. Per-attempt timeouts alone do not:
+#     retries multiply them, and this wrapper runs at ExecStart of units whose
+#     own timer fires every 5 minutes — an unbounded fetch is a wedged unit.
+#
+# AND: A DEAD TOKEN IS NOT A NETWORK OUTAGE.
+#
+# The old loop retried every failure identically and threw stderr away with
+# `2>/dev/null`, so a revoked token, a wrong project id and a CDN stall all
+# surfaced as the same sentence: "bws secret list gagal setelah 4 percobaan (BWS
+# unreachable?)". That sentence is a guess, and in this incident it was the wrong
+# guess. `bws` DOES distinguish these on stderr, so the loop reads it:
+#
+#   permanent (exit 1 at once, cause named):  Missing access token,
+#       "Doesn't contain a decryption key", HTTP 4xx other than 408/429
+#   transient (retry):  timeout (124), HTTP 429/5xx, TLS/connection errors,
+#       empty output
+#
+# Retrying a permanent failure does not make it succeed — it converts a clear
+# one-line diagnosis into 80 seconds of silence followed by a misleading one.
+# ---------------------------------------------------------------------------
+
+APP="${1:-}"
+if [[ -z "$APP" ]]; then
+  echo "usage: bws-env <app> [--project <id>] [--out <path>]" >&2
+  exit 2
+fi
+shift
+
+PROJECT="27210268-6134-47b3-9a68-b4980079d1ec"
+OUT=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --project) PROJECT="$2"; shift 2 ;;
+    --out) OUT="$2"; shift 2 ;;
+    *) echo "unknown arg: $1" >&2; exit 2 ;;
+  esac
+done
+
+if ! command -v bws >/dev/null 2>&1; then
+  echo "bws binary not found on PATH" >&2
+  exit 3
+fi
+
+# Token: env dulu, lalu file root-only
+if [[ -z "${BWS_ACCESS_TOKEN:-}" && -r /etc/bws-token ]]; then
+  export BWS_ACCESS_TOKEN="$(tr -d '\r\n' < /etc/bws-token)"
+fi
+if [[ -z "${BWS_ACCESS_TOKEN:-}" ]]; then
+  echo "BWS_ACCESS_TOKEN tidak ditemukan (env atau /etc/bws-token)" >&2
+  exit 3
+fi
+
+BWS_EXE="$(command -v bws)"
+
+# All four are env-overridable so an operator can widen them without editing this
+# file. Defaults are the measured ones, see the header.
+# BWS_DEADLINE is bounded by the tightest unit that calls this wrapper:
+# gmw-watchdog.service is `Type=oneshot` with the default TimeoutStartUSec=2min,
+# so a fetch that runs longer than that is killed by systemd and reported as a
+# unit timeout — a worse diagnosis than this script's own message. 100s leaves
+# room for two full attempts plus backoff inside that 120s.
+BWS_RETRIES="${BWS_RETRIES:-3}"       # max attempts
+BWS_TIMEOUT="${BWS_TIMEOUT:-45}"      # per attempt; slow tail measured at ~37s
+BWS_DEADLINE="${BWS_DEADLINE:-100}"   # total seconds for the whole fetch
+BWS_BACKOFF="${BWS_BACKOFF:-3}"       # base for exponential backoff
+
+ERR_FILE="$(mktemp)"
+trap 'rm -f "$ERR_FILE"' EXIT
+
+# Permanent-failure detector. Returns 0 when retrying cannot help.
+permanent_failure() {
+  case "$1" in
+    *"Missing access token"* | *"Doesn't contain a decryption key"*) return 0 ;;
+    # 4xx from the API: bad project id, revoked/insufficient token. 408 and 429
+    # are excluded — those are the two 4xx that a retry does fix.
+    *"[400 "*) return 0 ;;
+    *"[401 "*) return 0 ;;
+    *"[403 "*) return 0 ;;
+    *"[404 "*) return 0 ;;
+  esac
+  return 1
+}
+
+JSON=""
+attempt=1
+started=$(date +%s)
+
+while true; do
+  : >"$ERR_FILE"
+  rc=0
+  # stdout -> variable, stderr -> file (the old version discarded stderr, which
+  # is why this incident's journal never contained the actual error).
+  JSON="$(timeout "$BWS_TIMEOUT" "$BWS_EXE" secret list "$PROJECT" --output=json 2>"$ERR_FILE")" || rc=$?
+
+  if [[ "$rc" -eq 0 && -n "$JSON" ]]; then
+    break
+  fi
+
+  ERR="$(tr '\n' ' ' <"$ERR_FILE" | sed 's/  */ /g; s/ *$//')"
+  # rc=124 is `timeout` killing bws: it produced no stderr, so without this the
+  # cause would print as <kosong> and read like an unexplained failure. This is
+  # the exact shape of the 2026-11-19 incident, so it must name itself.
+  if [[ "$rc" -eq 124 ]]; then
+    ERR="timeout ${BWS_TIMEOUT}s: bws tidak menjawab (CDN lambat/menggantung)"
+  elif [[ -z "$ERR" ]]; then
+    ERR="rc=$rc tanpa output di stderr"
+  fi
+
+  if permanent_failure "$ERR"; then
+    echo "bws-env: BWS menolak permintaan untuk app '$APP' — bukan masalah jaringan, tidak di-retry." >&2
+    echo "bws-env: penyebab: ${ERR:-<kosong>}" >&2
+    exit 1
+  fi
+
+  elapsed=$(( $(date +%s) - started ))
+  if (( attempt >= BWS_RETRIES )); then
+    echo "bws-env: bws secret list gagal setelah $attempt percobaan dalam ${elapsed}s." >&2
+    echo "bws-env: percobaan terakhir rc=$rc, penyebab: ${ERR:-<kosong>}" >&2
+    exit 1
+  fi
+  if (( elapsed + BWS_TIMEOUT > BWS_DEADLINE )); then
+    echo "bws-env: budget ${BWS_DEADLINE}s habis setelah $attempt percobaan (${elapsed}s); berhenti sebelum percobaan berikutnya." >&2
+    echo "bws-env: percobaan terakhir rc=$rc, penyebab: ${ERR:-<kosong>}" >&2
+    exit 1
+  fi
+
+  # Exponential backoff with jitter: a fixed delay re-fires straight back into
+  # the same CDN stall, and identical spacing from all 16 units on this box
+  # synchronises their retries into one burst against a shared rate limit.
+  wait_s=$(( BWS_BACKOFF * (1 << (attempt - 1)) ))
+  wait_s=$(( wait_s + RANDOM % (BWS_BACKOFF + 1) ))
+  echo "bws-env: percobaan $attempt/$BWS_RETRIES gagal (rc=$rc), retry dalam ${wait_s}s: ${ERR:-<kosong>}" >&2
+  sleep "$wait_s"
+  attempt=$(( attempt + 1 ))
+done
+
+RESULT="$(python3 -c '
+import sys, json, shlex
+app = sys.argv[1]
+# Normalisasi: slug dash -> underscore biar match dgn BWS key prefix
+app = app.replace("-", "_")
+raw = sys.argv[2]
+try:
+    data = json.loads(raw) if raw.strip() else []
+except Exception:
+    sys.exit(1)
+lines = []
+for s in (data or []):
+    key = s.get("key", "")
+    if not key or not key.startswith(app + "_"):
+        continue
+    envkey = key[len(app) + 1:].upper()
+    lines.append("%s=%s" % (envkey, shlex.quote(str(s.get("value", "")))))
+print("\n".join(lines))
+' "$APP" "$JSON")" || exit 1
+
+if [[ -z "$RESULT" ]]; then
+  echo "Tidak ada secret ber-prefix '${APP}_' di BWS project $PROJECT" >&2
+  exit 1
+fi
+
+if [[ -n "$OUT" ]]; then
+  printf '%s\n' "$RESULT" > "$OUT"
+  chmod 600 "$OUT"
+  echo "ok: $OUT ($(printf '%s\n' "$RESULT" | wc -l) keys)" >&2
+else
+  printf '%s\n' "$RESULT"
+fi

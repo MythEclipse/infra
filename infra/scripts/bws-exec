@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# bws-exec — fetch env secret dari Bitwarden Secrets Manager (BWS), export, lalu exec command.
+# Pattern systemd: ExecStart=/usr/local/bin/bws-exec <app> <binary> [args...]
+#
+# KENAPA wrapper (bukan ExecStartPre + EnvironmentFile /run):
+#   systemd memuat EnvironmentFile SEBELUM ExecStartPre jalan, jadi file belum ada
+#   saat EnvironmentFile= di-load -> "Failed to load environment files". Wrapper
+#   fetch->export->exec dalam satu proses menyelesaikan urutan dengan benar.
+#
+# Usage:
+#   bws-exec <app> [--project <id>] -- <cmd...>
+#   bws-exec <app> <cmd...>
+#
+# Token BWS: env BWS_ACCESS_TOKEN > /etc/bws-token (group-readable utk user service)
+
+APP="${1:-}"
+if [[ -z "$APP" ]]; then
+  echo "usage: bws-exec <app> [--project <id>] -- <cmd...>" >&2
+  exit 2
+fi
+shift
+
+PROJECT="27210268-6134-47b3-9a68-b4980079d1ec"
+if [[ "${1:-}" == "--project" ]]; then
+  PROJECT="$2"; shift 2
+fi
+if [[ "${1:-}" == "--" ]]; then
+  shift
+fi
+if [[ $# -eq 0 ]]; then
+  echo "bws-exec: no command given" >&2
+  exit 2
+fi
+
+# Token: env dulu, lalu file group-readable
+if [[ -z "${BWS_ACCESS_TOKEN:-}" && -r /etc/bws-token ]]; then
+  export BWS_ACCESS_TOKEN="$(tr -d '\r\n' < /etc/bws-token)"
+fi
+if [[ -z "${BWS_ACCESS_TOKEN:-}" ]]; then
+  echo "BWS_ACCESS_TOKEN tidak ditemukan (env atau /etc/bws-token)" >&2
+  exit 3
+fi
+
+# Fetch env lines (KEY=value sudah shell-quoted) lalu allexport-export ke proses
+ENV_LINES="$(/usr/local/bin/bws-env "$APP" --project "$PROJECT")" || {
+  echo "bws-exec: gagal fetch env dari BWS untuk app '$APP'" >&2
+  exit 1
+}
+
+set -a
+eval "$ENV_LINES"
+set +a
+
+exec "$@"
