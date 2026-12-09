@@ -5,19 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2026-08-02]
-
-### Changed
-
-- **Infra overhaul**: Docker + Traefik dihapus dari produksi → Caddy 2.11.4 (reverse proxy, auto-TLS LE, HTTP/3) + Nix/systemd services.
-- **Port migration**: semua service pindah ke port 4000-an (hub 4003, tools 4007/4008, scraper 4091, llm-api 4010, dll).
-- **DB via PgBouncer pool**: semua service konek ke imrnes 100.121.180.82:6432 (bukan :5432 langsung).
-- **Secrets**: Bitwarden Secrets Manager (BWS) sebagai central secret store, wrapper bws-exec.
-- **Flake**: dibatasi x86_64-linux (nixpkgs 26.11 drop darwin).
-
 ## [Unreleased]
 
+### Added
+
+- **A password-gated Hindsight reverse proxy** at `hindsight.asepharyana.my.id`, serving the control-plane dashboard at `/` with the API kept on `/v1`.
+- **An hourly `/tmp` reaper** with a denylist-first design, so a sweep cannot take out a path a service is still holding open.
+- **The Dependabot auto-merge workflow**, plus `.github/dependabot.yml` synced from the ops template.
+
 ### Changed
+
+- **Caddy replaced nginx for the `gmw` and `imphnen` routes**, and now serves the `dcbot` landing page and dashboard.
+- **`/dashboard` is served by the SPA**, not by the API's branded page, and `/api/auth` routes to the API so `better-auth` is reachable.
+- **Hindsight's gate is password-only through `forward_auth`** — matching imrnes — with `basic_auth`'s username dropped; `/login` and `/logout` are exempt from the matcher, which is what stopped the infinite redirect.
+- **Prometheus `file_sd` targets are synced to `/var/lib/prometheus`**, not `/etc`, where the exporter could not read them.
 
 - Restructured the repository into a lightweight hub repo with standalone app submodules.
 - Simplified root tooling to plain `package.json` scripts and per-service commands.
@@ -33,6 +34,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Updated deployment order: shared → NATS → Dapr → Traefik → apps.
 - Added `docs/add-dapr-service.md` guide for adding Dapr to new services.
 
+### Fixed
+
+- **`bws-env` no longer reports a CDN stall as an unreachable Bitwarden.** A stalled edge is a different failure from a dead endpoint, and calling it unreachable sent the operator to rotate a token that was fine.
+- **The `gmw-watchdog` reads the gateway's own status instead of probing `/users/@me`**, so its alert is readable and its all-clear actually says something.
+- **Bitwarden rate limits are no longer reported as a dead token**, and the unit no longer needs `DISCORD_TOKEN`.
+- **The auto-merge gate no longer reads its own check run**, which had it waiting on itself.
+
 ### Removed
 
 - Removed deprecated services from apps, compose files, Dockerfiles, Traefik routes, and workflows.
@@ -41,3 +49,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed stale documentation: `dependency-map.md`, `observability.md`, `handoff-log.jsonl`, `quality-gates.json`, `workflow-state.json`.
 - Removed deprecated `docs/superpowers/` design docs.
 - Removed `infra/config/mysql/` (no active MySQL service) and `docs/config/squid.conf.archived`.
+- Removed the `llm-api` service (retired from prod), the `lidm` site blocks (project decommissioned), and the retired `tools` targets; route verification was repaired alongside.
+- Removed the inert auto-merge workflow copy that duplicated `.github/workflows/`, and the `npm` entry, since this repo has no `package.json`.
+
+## [2026-08-02]
+
+### Changed
+
+- **Infra overhaul**: Docker + Traefik dihapus dari produksi → Caddy 2.11.4 (reverse proxy, auto-TLS LE, HTTP/3) + Nix/systemd services.
+- **Port migration**: semua service pindah ke port 4000-an (hub 4003, tools 4007/4008, scraper 4091, llm-api 4010, dll).
+- **DB via PgBouncer pool**: semua service konek ke imrnes 100.121.180.82:6432 (bukan :5432 langsung).
+- **Secrets**: Bitwarden Secrets Manager (BWS) sebagai central secret store, wrapper bws-exec.
+- **Flake**: dibatasi x86_64-linux (nixpkgs 26.11 drop darwin).
+
