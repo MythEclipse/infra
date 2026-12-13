@@ -100,6 +100,9 @@ STATUS_URL="http://127.0.0.1:$PORT/status"
 # "nothing is listening" case (connection refused -> curl reports 000).
 REVERB_PROBE_URL="http://127.0.0.1:$PORT/reverb"
 REVERB_DOWN_URL="http://127.0.0.1:1/reverb"
+# A webhook on a port nothing listens on: every POST fails at the transport
+# layer, which is the "the alert was NOT delivered" case.
+DEAD_HOOK="http://127.0.0.1:1/hook"
 
 # --- stub bws: synthetic secrets, optional 429 on chosen call numbers -------
 cat >"$WORK/bin/bws" <<BSTUB
@@ -109,9 +112,8 @@ echo "\$n" >"$WORK/bws-calls"
 for f in \${BWS_STUB_FAIL_ON//,/ }; do
   [[ -n "\$f" && "\$f" == "\$n" ]] && { echo "[429 Too Many Requests]" >&2; exit 1; }
 done
-cat <<JSON
-[{"key":"pr_agent_discord_webhook_url","value":"http://127.0.0.1:$PORT/hook"}]
-JSON
+hook="\${BWS_STUB_HOOK:-http://127.0.0.1:$PORT/hook}"
+printf '[{"key":"pr_agent_discord_webhook_url","value":"%s"}]\n' "\$hook"
 BSTUB
 chmod +x "$WORK/bin/bws"
 
@@ -414,6 +416,49 @@ check "three degraded runs post ONE alert" 1 "$(reds)"
 invoke "" "$(status_json)"
 check "recovery posts one GREEN" 1 "$(greens)"
 check "recovery says how long it was down" 1 "$(count_in 'Degraded for' "$CAPTURE")"
+
+echo "=== a persistent fault stays silent (the operator's rule) ==="
+# One post when the fault appears, then NOTHING while it persists — no per-run
+# message, no per-run reminder. REMINDER_SEC is raised out of reach here so the
+# reminder path cannot mask a re-post.
+fresh
+for _ in 1 2 3 4 5; do
+  REMINDER_SEC=999999999 invoke "" "$(status_json '.connected=false | .everReady=false | .uptimeMs=900000 | .state="idle"')"
+done
+check "five runs, ONE post" 1 "$(reds)"
+check "the rest logged as suppressed" 4 "$(logcount 'already alerted, not re-posting')"
+
+echo "=== a persistent fault gets ONE reminder per window, not one per run ==="
+# REMINDER_SEC=0 makes every suppressed run eligible, which is the sharpest test
+# that the reminder is throttled by state and not by the run count. Then a
+# non-zero window must post exactly once across many runs.
+fresh
+REMINDER_SEC=0 invoke "" "$(status_json '.connected=false | .everReady=false | .uptimeMs=900000 | .state="idle"')"
+REMINDER_SEC=0 invoke "" "$(status_json '.connected=false | .everReady=false | .uptimeMs=900000 | .state="idle"')"
+check "window open: the alert posts once" 1 "$(reds)"
+check "window open: the reminder posts once" 1 "$(count_in '🔁' "$CAPTURE")"
+check "reminder says how long it has been open" 1 "$(count_in 'have been open for' "$CAPTURE")"
+
+fresh
+for _ in 1 2 3 4; do
+  REMINDER_SEC=999999999 invoke "" "$(status_json '.connected=false | .everReady=false | .uptimeMs=900000 | .state="idle"')"
+done
+check "window closed: reminder suppressed" 0 "$(count_in 'still degraded' "$CAPTURE")"
+
+echo "=== a FAILED post is not recorded, so it retries ==="
+# If the webhook is down and the alert is still marked delivered, a transient
+# outage turns into a permanently silent watchdog. The state write must depend
+# on the post succeeding.
+fresh
+BWS_STUB_HOOK="$DEAD_HOOK" invoke "" "$(status_json '.connected=false | .everReady=false | .uptimeMs=900000 | .state="idle"')"
+check "no message reached the sink" 0 "$(reds)"
+check "logged the post failure" 1 "$(logcount 'notify failed')"
+check "logged that it was NOT recorded" 1 "$(logcount 'NOT recorded')"
+check "state left unwritten" 0 "$( [[ -f "$WORK/state/state" ]] && echo 1 || echo 0 )"
+# The very next run, with a working webhook, must deliver the alert it owes.
+invoke "" "$(status_json '.connected=false | .everReady=false | .uptimeMs=900000 | .state="idle"')"
+check "the retry delivers it" 1 "$(reds)"
+check "state now written" 1 "$( [[ -f "$WORK/state/state" ]] && echo 1 || echo 0 )"
 if [[ "${SHOW_MESSAGES:-0}" == "1" ]]; then
   echo
   echo "--- RECOVERY, as posted ---"

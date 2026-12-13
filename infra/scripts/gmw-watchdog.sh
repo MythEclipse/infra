@@ -120,6 +120,11 @@ GATEWAY_SILENT_SEC="${GATEWAY_SILENT_SEC:-600}"
 # The guild cache fills in after the READY payload. Only complain about a missing
 # guild once the session has had time to settle.
 GATEWAY_GUILD_SETTLE_SEC="${GATEWAY_GUILD_SETTLE_SEC:-120}"
+# How often a fault that is STILL open may say so again. A failure posts once
+# when it appears; this is the only repeat, and it is labelled a reminder. Six
+# hours against a 5-minute timer means a day-long outage produces ~4 messages,
+# not ~288. 0 disables the reminder entirely (post once, never again).
+REMINDER_SEC="${REMINDER_SEC:-21600}"
 
 WEBHOOK_KEY=pr_agent_discord_webhook_url
 
@@ -169,11 +174,23 @@ human_duration() {
   fi
 }
 
-send_content() { # send_content <content>
-  local payload
+send_content() { # send_content <content> -> 0 only if Discord accepted it
+  local payload code
   payload=$(jq -n --arg c "$1" '{content:$c, username:"GMW Watchdog"}')
-  curl -s -o /dev/null -m 20 -H 'Content-Type: application/json' -d "$payload" "$HOOK" ||
-    log "notify failed"
+  # `-w` so the status is read rather than inferred, and the exit code is
+  # PROPAGATED: the caller must be able to tell a delivered alert from a lost
+  # one. Discord answers 204 on success and 400 when content exceeds 2000
+  # characters; a webhook that was deleted answers 404.
+  code="$(curl -s -o /dev/null -m 20 -w '%{http_code}' \
+    -H 'Content-Type: application/json' -d "$payload" "$HOOK" 2>/dev/null)" || {
+    log "notify failed: transport error posting to the webhook"
+    return 1
+  }
+  if [[ "$code" != "200" && "$code" != "204" ]]; then
+    log "notify failed: webhook answered HTTP ${code:-000}"
+    return 1
+  fi
+  return 0
 }
 
 # One readable message: a bold headline, a bulleted list, one footer.
@@ -186,24 +203,25 @@ send_content() { # send_content <content>
 # Discord rejects content over 2000 characters with a 400 and the alert is simply
 # lost, so the list is chunked on problem boundaries rather than truncated. An
 # error message can be long; a silently dropped alert is worse than two messages.
-notify() { # notify <emoji> <title> <problem...>
+notify() { # notify <emoji> <title> <problem...> -> 0 only if every chunk landed
   local emoji="$1" title="$2"
   shift 2
   local header="**${emoji} ${title}**"
   local footer
   footer="$(hostname) · $(date '+%Y-%m-%d %H:%M %Z')"
-  local chunk="$header" line
+  local chunk="$header" line ok=0
   for line in "$@"; do
     # A problem is one line by contract; flatten anyway so a multi-line error
     # from Discord cannot break the bullet layout.
     line="${line//$'\n'/ }"
     if ((${#chunk} + ${#line} + 8 > 1800)); then
-      send_content "$chunk"
+      send_content "$chunk" || ok=1
       chunk="$header (continued)"
     fi
     chunk="${chunk}"$'\n'"• ${line}"
   done
-  send_content "${chunk}"$'\n\n'"${footer}"
+  send_content "${chunk}"$'\n\n'"${footer}" || ok=1
+  return "$ok"
 }
 
 # Recovery is prose, not a list. A single bulleted sentence ("• Degraded for
@@ -492,19 +510,40 @@ check_gateway
 check_backlog
 
 # --- dedup + dispatch -----------------------------------------------------
-# State is two lines: the fingerprint of the current failure set, and the epoch
-# second it was FIRST seen. The timestamp is what makes the recovery message
-# worth reading — "recovered" with no duration cannot tell a five-minute blip
-# from an all-night outage, and duration is the first thing anyone asks.
+# State is three lines:
+#   1  fingerprint of the current failure set (a hash of the sorted fault CODES)
+#   2  epoch second that set was FIRST seen
+#   3  epoch second a reminder for that same set was last posted
+#
+# ## One alert per distinct failure — and nothing more while it persists
+#
+# The rule the operator asked for: a failure posts ONCE, and a still-broken
+# service does not keep messaging the channel. That is the whole contract of
+# line 1: a run whose fingerprint matches line 1 posts nothing at all.
+#
+# Hashing the CODES is what makes that possible. Hashing the sentences re-posted
+# every run, because they carry "after 74 min up" — measured in production, 30
+# posts for one fault in 74 minutes.
+#
+# ## A REMINDER, not a re-alert
+#
+# Silence forever is also wrong: a fault that has been open for two days and
+# nobody noticed should not go unmentioned. So after REMINDER_SEC a persistent
+# set gets ONE reminder (line 3), and then nothing again until the next window.
+# A reminder is explicitly labelled as such, so it cannot be mistaken for a new
+# incident, and it is throttled to one per window rather than one per run.
+#
+# ## State is written only after a successful post
+#
+# If the webhook is down, Discord 400s, or the transport fails, the alert was
+# NOT delivered — and recording it as delivered would suppress every retry,
+# turning a transient webhook outage into a permanently silent watchdog. So the
+# write happens only when `notify` reports success; a failed post leaves the
+# state untouched and the next run tries again.
 #
 # A single-line state file is a pre-upgrade leftover; it is read as a fingerprint
 # with no known start time rather than discarded, so an alert that is currently
 # open still closes properly instead of re-firing.
-#
-# The fingerprint is over the CODES, sorted so it is order-independent: the same
-# set of faults must hash the same however the checks ran. Hashing the sentences
-# is what made a single open alert re-post every five minutes, because
-# "after 74 min up" is a different string each run.
 mkdir -p "$STATE_DIR" 2>/dev/null || true
 fingerprint_input=""
 if [[ "${#codes[@]}" -gt 0 ]]; then
@@ -513,17 +552,44 @@ fi
 fingerprint="$(printf '%s' "$fingerprint_input" | sha256sum | cut -c1-16)"
 previous="none"
 previous_since=""
+previous_reminded=""
 if [[ -f "$STATE" ]]; then
   previous="$(sed -n 1p "$STATE" 2>/dev/null)"
   previous_since="$(sed -n 2p "$STATE" 2>/dev/null)"
+  previous_reminded="$(sed -n 3p "$STATE" 2>/dev/null)"
   previous="${previous:-none}"
 fi
+now="$(date +%s)"
 
 if [[ "${#problems[@]}" -gt 0 ]]; then
   log "ALERT(${problems[*]}): ${#problems[@]} problem(s)"
+
   if [[ "$fingerprint" != "$previous" ]]; then
-    notify "🔴" "GMW DEGRADED — ${#problems[@]} problem(s)" "${problems[@]}"
-    printf '%s\n%s\n' "$fingerprint" "$(date +%s)" >"$STATE"
+    # A NEW failure set: this is the one post it gets.
+    if notify "🔴" "GMW DEGRADED — ${#problems[@]} problem(s)" "${problems[@]}"; then
+      printf '%s\n%s\n%s\n' "$fingerprint" "$now" "$now" >"$STATE"
+    else
+      # Deliberately no state write: an undelivered alert must be retried.
+      log "alert NOT recorded — post failed, will retry next run"
+    fi
+  else
+    # The SAME set is still open. Stay silent, except for one reminder per
+    # REMINDER_SEC window so a long outage cannot go unmentioned entirely.
+    local_since="${previous_since:-$now}"
+    [[ "$local_since" =~ ^[0-9]+$ ]] || local_since="$now"
+    local_reminded="${previous_reminded:-$local_since}"
+    [[ "$local_reminded" =~ ^[0-9]+$ ]] || local_reminded="$local_since"
+    if (( now - local_reminded >= REMINDER_SEC )); then
+      if notify_plain "🔁" "GMW still degraded — reminder" \
+        "The same ${#problems[@]} problem(s) have been open for **$(human_duration $(( now - local_since )))** (since $(date -d "@${local_since}" '+%H:%M %Z')). No new alert until this changes." \
+        "${problems[@]}"; then
+        printf '%s\n%s\n%s\n' "$fingerprint" "$local_since" "$now" >"$STATE"
+      else
+        log "reminder NOT recorded — post failed, will retry next run"
+      fi
+    else
+      log "still degraded (same ${#problems[@]} problem(s), $(( now - local_since ))s open) — already alerted, not re-posting"
+    fi
   fi
 else
   if [[ "$previous" != "none" ]]; then
@@ -532,9 +598,10 @@ else
     # the watchdog only observes once per timer tick.
     if [[ "$previous_since" =~ ^[0-9]+$ ]]; then
       notify_plain "🟢" "GMW recovered — all checks pass" \
-        "Degraded for **$(human_duration $(( $(date +%s) - previous_since )))** (since $(date -d "@${previous_since}" '+%H:%M %Z'))."
+        "Degraded for **$(human_duration $(( now - previous_since )))** (since $(date -d "@${previous_since}" '+%H:%M %Z'))." ||
+        log "all-clear post failed"
     else
-      notify_plain "🟢" "GMW recovered — all checks pass"
+      notify_plain "🟢" "GMW recovered — all checks pass" || log "all-clear post failed"
     fi
     log "RECOVERED"
   fi
