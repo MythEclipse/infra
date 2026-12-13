@@ -1,69 +1,89 @@
 #!/usr/bin/env bash
 # gmw-watchdog — health-check GMW and alert a Discord ops webhook when it breaks.
 #
-# WHAT THIS CATCHES (and why a plain `is-active` check does not):
-#   1. unit down / crash-looping
-#   2. Discord gateway down, wedged, or refused at login
-#   3. backend HTTP not answering on :4001
-#   4. moderation queue not draining (rows piling up past their wait budget)
+# ## The Rust deployment is TWO units, not one
 #
-# ## Why there is no longer a `GET /users/@me` token probe
+# GMW was rewritten from the Node/TypeScript monorepo to a single Rust binary
+# (`/opt/gmw/current/gmw`). The old layout ran gmw-backend, gmw-frontend,
+# gmw-proxy and two discord-gateway units; `scripts/deploy-direct.sh` now
+# retires all of those and installs exactly two:
+#
+#   gmw.service         the app — HTTP on 127.0.0.1:4001 and the Discord gateway
+#   gmw-reverb.service  `gmw reverb:start` — WebSocket on 127.0.0.1:8080
+#
+# Both are checked here. A watchdog still pointed at `gmw-backend` reports a
+# unit that no longer exists as DOWN on every run and never looks at the one
+# that does exist, which is how a total capture outage went unreported.
+#
+# WHAT THIS CATCHES (and why a plain `is-active` check does not):
+#   1. either unit down / crash-looping
+#   2. Discord gateway down, wedged, refused at login, or exited
+#   3. backend HTTP not answering on :4001
+#   4. the WebSocket server not answering on :8080
+#   5. moderation queue not draining (rows piling up past their wait budget)
+#
+# ## The gateway report is authenticated, and that matters
+#
+# `/api/discord/status` answers in two shapes. Without `x-mutation-token` it
+# returns a liveness-only view — `connected`, `everReady`, `state`, `uptimeMs` —
+# because the path is reachable by anyone who can reach the dashboard and the
+# full report names the monitored guilds and carries gateway error strings.
+#
+# The useful signals live in the authenticated view: `loginError`,
+# `lastError`, `lastPacketAgoMs` (wedged socket) and `monitoredGuilds`.
+# Reading the public view silently degrades every one of those checks to a
+# no-op while still parsing cleanly, so this script sends the token and treats
+# a report WITHOUT `monitoredGuilds` as "not the authenticated view" — i.e. as
+# unobservable, not as healthy.
+#
+# The token is not a Discord credential. `bws-exec gmw …` exports the app's
+# whole environment into this process (it strips only the `gmw_` prefix), so
+# `MUTATION_TOKEN` is already here; no secret is fetched and no request leaves
+# the host.
+#
+# ## Why there is no `GET /users/@me` token probe
 #
 # This script used to verify the Discord credential from the OUTSIDE: every five
 # minutes it sent an authenticated REST call to discord.com with the account's
 # user token, and treated anything but HTTP 200 as "token revoked".
 #
-# That was wrong twice over.
+# That was wrong twice over. First, it is the signature of a selfbot: a
+# datacenter IP issuing a bare user-token REST call on a fixed timer, holding no
+# gateway session, is exactly what Discord's anti-abuse heuristics look for — the
+# watchdog risked getting banned the very account it was guarding. Second, it
+# could not tell the two failures apart: HTTP 000 is a TRANSPORT failure, so it
+# said nothing about the token, yet was reported as "Token revoked or invalid",
+# sending an operator to rotate a good credential over a network blip.
 #
-# First, it is the signature of a selfbot. A datacenter IP issuing a bare
-# user-token REST call on a fixed timer, holding no gateway session, is exactly
-# what Discord's anti-abuse heuristics look for — the watchdog risked getting
-# banned the very account it was guarding. An operations check must not be
-# indistinguishable from the abuse it is supposed to be watching for.
-#
-# Second, it could not tell the two failures apart. HTTP 000 is a TRANSPORT
-# failure (DNS, TCP, TLS, timeout) — the request never reached Discord, so it
-# says nothing whatsoever about the token. The old code reported it as
-# "Token revoked or invalid. Fix: bws secret edit gmw_discord_token", which sent
-# an operator to rotate a perfectly good credential in response to a network
-# blip. The alert stream in the ops channel is full of exactly that.
-#
-# So the observation moved to where the credential lives. The backend already
-# holds an authenticated gateway connection; it publishes what that connection
-# is doing at `GET /api/discord/status` on loopback, and this script reads it.
-# No outbound request, no credential used, and a strictly better signal: a probe
-# tested whether a token *would* authenticate, this reports whether the session
-# *is* alive — including the cases a probe could never see, like a socket that
-# stays open while Discord has stopped talking to it.
+# So the observation moved to where the credential lives. The process already
+# holds an authenticated gateway connection and publishes what that connection
+# is doing; this script reads it. No outbound request, no credential used, and a
+# strictly better signal: a probe tested whether a token *would* authenticate,
+# this reports whether the session *is* alive — including a socket that stays
+# open while Discord has stopped talking to it.
 #
 # ## Reading a report is not the same as probing
 #
-# The gateway check therefore treats "I could not read the report" as UNKNOWN,
-# not as a fault. A refused connection, a timeout, a non-200, a body that is not
-# JSON — all mean this script is blind, and a blind run claims nothing. Only a
-# well-formed report describing a broken gateway produces a RED. That is the same
-# rule the Bitwarden fix below arrived at, applied to the other fetch in this
-# file.
+# "I could not read the report" is UNKNOWN, not a fault. A refused connection, a
+# timeout, a non-200, a body that is not JSON — all mean this script is blind,
+# and a blind run claims nothing. Only a well-formed report describing a broken
+# gateway produces a RED. The same rule applies to the Bitwarden fetch below.
 #
-# ONE BWS CALL, NOT SIX. This script used to resolve three secret IDs via three
-# `bws secret list` calls and then three `bws secret get` calls per run. `bws
-# secret list` already returns `.value` for every key, so that was six round
-# trips where one suffices — and the extra five were what tripped Bitwarden's
-# 500-requests-per-minute limiter. A 429 was then swallowed by `2>/dev/null`,
-# leaving an empty variable that was misread as "the token is gone".
+# ONE BWS CALL. The webhook URL is the only secret bws-exec cannot export (it is
+# not `gmw_`-prefixed), so it is the one value fetched here. Resolving each value
+# with its own `bws secret list` (six per run) tripped Bitwarden's
+# 500-requests/minute limiter, and the resulting 429 was swallowed by
+# `2>/dev/null` — so a rate limit was reported to Discord as "the token could
+# not be read from BWS", a false outage. A retry loop is deliberately absent:
+# `bws` has no retry flag and a retry without a wait is pointless, so a transient
+# 429 costs one 5-minute cycle.
 #
-# The token and guild reads are gone entirely now that the gateway is observed
-# from inside, so what is left is the ONE secret bws-exec cannot export (the
-# webhook is not gmw_-prefixed) and the ONE call that fetches it. If Bitwarden is
-# unreachable the fetch fails as a whole and the run exits WITHOUT alerting — a
-# BWS outage can no longer masquerade as a GMW outage.
+# ## DEDUP keys on a stable code, not on the message text
 #
-# A retry loop is deliberately absent. `bws` has no retry flag, and a retry
-# without a wait is pointless, so a transient 429 costs one 5-minute cycle and
-# the timer tries again. Losing one cycle beats inventing an outage.
-#
-# DEDUP: one alert per distinct failure fingerprint; recovery posts a single
-# all-clear. State lives under /var/lib so it survives reboots.
+# One alert per distinct failure, one all-clear on recovery. The identity of a
+# failure is its CODE (`gateway:never-connected`), never the human sentence —
+# the sentence carries numbers like "after 74 min up" that change on every run,
+# so hashing it re-posted the same alert every five minutes for over an hour.
 set -uo pipefail
 
 STATE_DIR="${STATE_DIR:-/var/lib/gmw-watchdog}"
@@ -71,10 +91,15 @@ STATE="$STATE_DIR/state"
 # Overridable so an operator can dry-run the script against a scratch log and
 # state file without touching (or corrupting) the live alerting state.
 LOG="${LOG:-/var/log/gmw-watchdog.log}"
-UNIT="${UNIT:-gmw-backend}"
+UNIT="${UNIT:-gmw}"
+REVERB_UNIT="${REVERB_UNIT:-gmw-reverb}"
 HEALTH_URL="${HEALTH_URL:-http://127.0.0.1:4001/api/health}"
 # The backend's own account of its Discord session. Loopback only, always 200.
 STATUS_URL="${STATUS_URL:-http://127.0.0.1:4001/api/discord/status}"
+# The WebSocket server. It answers 404 to a plain GET on `/`, which is a
+# perfectly good answer: any HTTP response proves something is listening, and
+# 000 proves nothing is.
+REVERB_URL="${REVERB_URL:-http://127.0.0.1:8080/}"
 BWS_PROJECT="${BWS_PROJECT:-27210268-6134-47b3-9a68-b4980079d1ec}"
 BWS="${BWS:-/usr/local/bin/bws}"
 
@@ -133,9 +158,6 @@ if ! HOOK="$(resolve_webhook)"; then
   log "SKIP: Bitwarden unreachable or ${WEBHOOK_KEY} missing — cannot alert, claiming nothing"
   exit 1
 fi
-
-# Token and guild: the gateway check reads both from the backend's own report, so
-# no credential is fetched or transmitted here at all.
 
 # Human-readable duration: "42s", "4m 12s", "3h 07m", "2d 4h".
 human_duration() {
@@ -196,40 +218,88 @@ notify_plain() { # notify_plain <emoji> <title> <line...>
 }
 
 # --- checks ---------------------------------------------------------------
+# Two parallel arrays: the human text that gets posted, and a stable code that
+# identifies the fault. Only the codes are hashed for dedup (see the header).
 problems=()
+codes=()
+# Unit name -> last observed `is-active` value, filled by check_units and read by
+# check_reverb so a run asks systemd about each unit exactly once.
+declare -A UNIT_STATE=()
+add_problem() { # add_problem <stable-code> <human text>
+  codes+=("$1")
+  problems+=("$2")
+}
 
-check_unit() {
-  local active restarts recent
-  active="$(systemctl is-active "$UNIT" 2>/dev/null)"
-  [[ "$active" == "active" ]] ||
-    problems+=("unit ${UNIT} is '${active}', expected 'active'")
+check_units() {
+  local u active restarts boots
+  for u in "$UNIT" "$REVERB_UNIT"; do
+    active="$(systemctl is-active "$u" 2>/dev/null)"
+    # Memoised for check_reverb, so each unit costs one `is-active` per run and
+    # the two checks can never disagree about whether it is up.
+    UNIT_STATE["$u"]="$active"
+    if [[ "$active" != "active" ]]; then
+      # A missing unit and a stopped unit are different facts, and both are
+      # reported as themselves rather than folded into "down".
+      add_problem "unit:${u}:${active:-unknown}" \
+        "unit ${u} is '${active:-unknown}', expected 'active'"
+      continue
+    fi
 
-  restarts="$(systemctl show "$UNIT" -p NRestarts --value 2>/dev/null || echo 0)"
-  recent="$(journalctl -u "$UNIT" --since '-10 min' --no-pager 2>/dev/null |
-    grep -c 'Started\|GMW ready' || true)"
-  # A healthy long-lived service restarts rarely; more than 3 in 10 minutes is a
-  # crash loop rather than a deploy.
-  if [[ "${restarts:-0}" -gt 3 && "${recent:-0}" -gt 3 ]]; then
-    problems+=("crash loop: NRestarts=${restarts} with ${recent} boots in the last 10 min")
-  fi
+    restarts="$(systemctl show "$u" -p NRestarts --value 2>/dev/null || echo 0)"
+    # systemd's own "Started" line is the boot marker. The old check also matched
+    # "GMW ready", a log line the Node backend used to print; the Rust binary
+    # prints "Server running at …" instead, so that alternative was dead.
+    boots="$(journalctl -u "$u" --since '-10 min' --no-pager 2>/dev/null |
+      grep -c 'Started' || true)"
+    # A healthy long-lived service restarts rarely; more than 3 in 10 minutes is
+    # a crash loop rather than a deploy.
+    if [[ "${restarts:-0}" -gt 3 && "${boots:-0}" -gt 3 ]]; then
+      add_problem "crashloop:${u}" \
+        "crash loop: ${u} NRestarts=${restarts} with ${boots} boots in the last 10 min"
+    fi
+  done
 }
 
 check_http() {
   local code
   code="$(curl -s -o /dev/null -w '%{http_code}' -m 10 "$HEALTH_URL" 2>/dev/null)"
   [[ "$code" == "200" ]] ||
-    problems+=("backend health ${HEALTH_URL} -> HTTP ${code:-000}, expected 200")
+    add_problem "http:health" \
+      "backend health ${HEALTH_URL} -> HTTP ${code:-000}, expected 200"
+}
+
+# The WebSocket server the dashboard subscribes to. Only probed while its unit
+# is active: when the unit is down, check_units already says so, and two
+# problems for one cause is the noise this script exists to remove.
+check_reverb() {
+  local code
+  [[ "${UNIT_STATE[$REVERB_UNIT]-}" == "active" ]] || return 0
+  code="$(curl -s -o /dev/null -w '%{http_code}' -m 10 "$REVERB_URL" 2>/dev/null)"
+  # Any HTTP status — 404 included — proves a listener answered. Only a
+  # transport failure (000) means nothing is serving.
+  [[ -n "$code" && "$code" != "000" ]] ||
+    add_problem "reverb:unreachable" \
+      "reverb (WebSocket server) is not answering on ${REVERB_URL} — live dashboard updates are stopped. Fix: systemctl restart ${REVERB_UNIT}"
 }
 
 # The gateway's own account of itself, read from loopback.
 #
 # Every branch below is a distinct, diagnosable fault with a distinct fix, which
 # is the point of reading a structured report instead of a status code: a
-# revoked token and a wedged socket both look like HTTP 200 from outside, and an
-# operator should not have to guess which one they have.
+# revoked token, a refused intent and a wedged socket all look like HTTP 200
+# from outside, and an operator should not have to guess which one they have.
 check_gateway() {
   local raw code body
-  raw="$(curl -s -m 10 -w '\n%{http_code}' "$STATUS_URL" 2>/dev/null)"
+
+  # No token means the endpoint answers with the liveness-only view, in which
+  # every diagnostic field below is absent. Saying so beats parsing nulls and
+  # concluding the gateway is fine.
+  if [[ -z "${MUTATION_TOKEN:-}" ]]; then
+    log "SKIP: MUTATION_TOKEN is not in this environment, so ${STATUS_URL} would return the liveness-only view; gateway unobservable, claiming nothing"
+    return
+  fi
+
+  raw="$(curl -s -m 10 -H "x-mutation-token: ${MUTATION_TOKEN}" -w '\n%{http_code}' "$STATUS_URL" 2>/dev/null)"
   code="${raw##*$'\n'}"
   body="${raw%$'\n'*}"
 
@@ -238,8 +308,11 @@ check_gateway() {
     log "SKIP: ${STATUS_URL} -> HTTP ${code:-000}; gateway unobservable, claiming nothing"
     return
   fi
-  if ! printf '%s' "$body" | jq -e 'type == "object"' >/dev/null 2>&1; then
-    log "SKIP: ${STATUS_URL} returned no JSON object; gateway unobservable, claiming nothing"
+  # `monitoredGuilds` is present only in the authenticated snapshot, so it is the
+  # marker for "this is the full report". A liveness-only body has every other
+  # field this function reads missing, and would otherwise parse as healthy.
+  if ! printf '%s' "$body" | jq -e 'type == "object" and has("monitoredGuilds")' >/dev/null 2>&1; then
+    log "SKIP: ${STATUS_URL} returned the liveness-only view (token rejected?); gateway unobservable, claiming nothing"
     return
   fi
 
@@ -266,10 +339,11 @@ check_gateway() {
       (.lastDisconnect.code // 0),
       ((.lastDisconnect.reason // "") | tostring | gsub("[\\t\\n\\r]"; " ")),
       (.state // "unknown"),
-      ([.monitoredGuilds[]? | select(.present == false) | .id] | join(","))
+      ([.monitoredGuilds[]? | select(.present == false) | .id] | join(",")),
+      ((.lastError // "") | tostring | gsub("[\\t\\n\\r]"; " "))
     ] | .[]' 2>/dev/null)
 
-  if [[ "${#f[@]}" -lt 12 ]]; then
+  if [[ "${#f[@]}" -lt 13 ]]; then
     log "SKIP: could not parse ${STATUS_URL}; gateway unobservable, claiming nothing"
     return
   fi
@@ -278,28 +352,55 @@ check_gateway() {
   local login_error="${f[3]}" uptime_ms="${f[4]}" down_since="${f[5]}"
   local packet_age_ms="${f[6]}" ready_since="${f[7]}" disconnect_code="${f[8]}"
   local disconnect_reason="${f[9]}" state="${f[10]}" missing_guilds="${f[11]}"
+  local last_error="${f[12]}"
 
   # 1. The credential was rejected at startup. `loginError` is cleared on the
   #    first successful ready, so a non-empty value is conclusive: the process is
   #    up, the dashboard is up, and capture has never once started.
   if [[ -n "$login_error" ]]; then
-    problems+=("Discord login FAILED — the stored token was rejected at startup and the gateway never connected (${login_error}). Fix: bws secret edit gmw_discord_token, then systemctl restart ${UNIT}")
+    add_problem "gateway:login-failed" \
+      "Discord login FAILED — the stored token was rejected at startup and the gateway never connected (${login_error}). Fix: bws secret edit gmw_discord_token, then systemctl restart ${UNIT}"
     return
   fi
 
   # 2. The library gave up re-identifying and destroyed its shards. Capture is
   #    dead and only a restart recovers it.
   if [[ "$invalidated" == "true" ]]; then
-    problems+=("Discord session INVALIDATED — the gateway could not re-identify and stopped, so nothing is captured. Fix: systemctl restart ${UNIT}")
+    add_problem "gateway:invalidated" \
+      "Discord session INVALIDATED — the gateway could not re-identify and stopped, so nothing is captured. Fix: systemctl restart ${UNIT}"
     return
   fi
 
-  # 3. A close code that names the fault. 4004 is authentication failed; 4013 and
+  # 3. The client task died. In the Rust build `client.start()` returns Err and
+  #    the process stays up with HTTP serving, so this is the shape a refused
+  #    intent takes: Discord closes the shard with 4014 "Disallowed intent(s)."
+  #    and serenity surfaces it here, not as a disconnect code and not as a
+  #    login error. `state` stays "unknown", which is why the generic branch
+  #    below used to report "never connected, no login error recorded" for hours
+  #    while the real reason sat unread in this field.
+  #
+  #    The field already reads "Discord client exited with error: …", so the
+  #    sentence is built from the error alone rather than prefixing it again.
+  if [[ -n "$last_error" ]]; then
+    local detail="$last_error" hint=""
+    detail="${detail#Discord client exited with error: }"
+    case "${last_error,,}" in
+      *intent*)
+        hint=" Discord refused the requested gateway intents: enable the privileged intent (GUILD_MEMBERS) for this application in the Discord developer portal, or stop requesting it in src/discord/mod.rs."
+        ;;
+    esac
+    add_problem "gateway:client-exited" \
+      "Discord client EXITED — ${detail}.${hint} Fix: resolve the error, then systemctl restart ${UNIT}"
+    return
+  fi
+
+  # 4. A close code that names the fault. 4004 is authentication failed; 4013 and
   #    4014 are Discord refusing this client outright. None of these is a network
   #    problem, and each is fatal to capture until something changes.
   case "$disconnect_code" in
     4004 | 4013 | 4014)
-      problems+=("Discord closed the gateway with ${disconnect_code} (${disconnect_reason:-no reason given}) — the token is rejected or the account is restricted. Fix: bws secret edit gmw_discord_token, then systemctl restart ${UNIT}")
+      add_problem "gateway:closed:${disconnect_code}" \
+        "Discord closed the gateway with ${disconnect_code} (${disconnect_reason:-no reason given}) — the token is rejected or the account is restricted. Fix: bws secret edit gmw_discord_token, then systemctl restart ${UNIT}"
       return
       ;;
   esac
@@ -310,14 +411,16 @@ check_gateway() {
       if [[ "$uptime_ms" -lt $((GATEWAY_BOOT_GRACE_SEC * 1000)) ]]; then
         log "gateway still starting (up ${uptime_ms}ms, state=${state})"
       else
-        problems+=("Discord gateway NEVER connected — still '${state}' after $((uptime_ms / 60000)) min up, with no login error recorded. Check: journalctl -u ${UNIT} | grep -i 'login'")
+        add_problem "gateway:never-connected" \
+          "Discord gateway NEVER connected — still '${state}' after $((uptime_ms / 60000)) min up, with no login error recorded. Check: journalctl -u ${UNIT} | grep -iE 'login|intent|gateway'"
       fi
     else
       # Was connected, is not now. A short reconnect is normal.
       local down_ms=0
       [[ "$down_since" -gt 0 ]] && down_ms=$(( $(now_ms) - down_since ))
       if [[ "$down_ms" -gt $((GATEWAY_DOWN_SEC * 1000)) ]]; then
-        problems+=("Discord gateway disconnected for $((down_ms / 60000)) min (state='${state}') — capture is stopped. Check: journalctl -u ${UNIT} | grep -i 'gateway\\|disconnect'")
+        add_problem "gateway:down" \
+          "Discord gateway disconnected for $((down_ms / 60000)) min (state='${state}') — capture is stopped. Check: journalctl -u ${UNIT} | grep -iE 'gateway|disconnect'"
       else
         log "gateway reconnecting (${down_ms}ms down, state=${state})"
       fi
@@ -325,43 +428,46 @@ check_gateway() {
     return
   fi
 
-  # 4. READY but silent. The socket is open and the library says connected, yet
+  # 5. READY but silent. The socket is open and the library says connected, yet
   #    Discord has sent nothing — not even the ~41s heartbeat — for ten minutes.
   #    This is a wedged connection, and it is invisible to every other check here.
   if [[ "$packet_age_ms" -ge 0 && "$packet_age_ms" -gt $((GATEWAY_SILENT_SEC * 1000)) ]]; then
-    problems+=("Discord gateway is READY but has received nothing for $((packet_age_ms / 60000)) min — the socket is open and dead, so capture has stopped. Fix: systemctl restart ${UNIT}")
+    add_problem "gateway:wedged" \
+      "Discord gateway is READY but has received nothing for $((packet_age_ms / 60000)) min — the socket is open and dead, so capture has stopped. Fix: systemctl restart ${UNIT}"
   fi
 
-  # 5. Logged in, but not in the guild it is supposed to moderate. Everything
+  # 6. Logged in, but not in the guild it is supposed to moderate. Everything
   #    looks healthy and nothing is captured. Only checked once the session has
   #    settled, because the guild cache fills in after READY.
   if [[ -n "$missing_guilds" && "$ready_since" -gt 0 ]]; then
     local settled_ms=$(( $(now_ms) - ready_since ))
     if [[ "$settled_ms" -gt $((GATEWAY_GUILD_SETTLE_SEC * 1000)) ]]; then
-      problems+=("account is not a member of monitored guild(s) ${missing_guilds} — nothing from them is captured")
+      add_problem "gateway:guild-missing:${missing_guilds}" \
+        "account is not a member of monitored guild(s) ${missing_guilds} — nothing from them is captured"
     fi
   fi
 }
 
 # Queue depth, not journal volume. `message captured` lines only appear when the
-# server is chatty, so the old grep fired on every genuinely quiet stretch and
-# then "recovered" on its own the moment someone typed — six consecutive false
-# REDs in one overnight window.
+# server is chatty, so a grep-based check fired on every genuinely quiet stretch
+# and then "recovered" on its own the moment someone typed — six consecutive
+# false REDs in one overnight window.
 #
 # The predicate mirrors `claim_messages()` EXACTLY, and that is the fix for the
 # other false alarm this check produced. It was missing `deleted_at IS NULL`, so
 # every message the account had deleted in Discord — which the worker correctly
 # never claims, because `claim_messages` filters them out — stayed counted as
 # backlog forever. Production sat at "33 message(s) queued for more than 15 min"
-# for hours with ZERO claimable rows: 34 soft-deleted messages, all unclaimable
-# by design, reported as a stuck worker every five minutes.
+# for hours with ZERO claimable rows.
 #
 # `ready_for_work_at` is the second half of the same mistake: a row in backoff is
 # legitimately not claimable yet, and counting it turns normal retry behaviour
 # into an outage.
 #
-# So the count is now literally "rows `claim_messages` would pick, that nobody
-# has picked, for 15 minutes" — the only reading that means the worker is stuck.
+# The Rust worker still claims through the same SQL function, so this predicate
+# is unchanged by the rewrite; re-read it from the database rather than from the
+# migration file if it ever looks wrong:
+#   psql "$DATABASE_URL" -tAc "select pg_get_functiondef('claim_messages(text,integer,integer,text[])'::regprocedure)"
 check_backlog() {
   local age_ms backlog
   [[ -n "${DATABASE_URL:-}" ]] || return
@@ -375,11 +481,13 @@ check_backlog() {
         AND created_at < (extract(epoch FROM now()) * 1000 - ${age_ms})::bigint" 2>/dev/null)" || return
   [[ "$backlog" =~ ^[0-9]+$ ]] || return
   [[ "$backlog" -eq 0 ]] ||
-    problems+=("${backlog} message(s) queued for more than ${BACKLOG_MINUTES} min — moderation worker is not draining the queue")
+    add_problem "queue:backlog" \
+      "${backlog} message(s) queued for more than ${BACKLOG_MINUTES} min — moderation worker is not draining the queue"
 }
 
-check_unit
+check_units
 check_http
+check_reverb
 check_gateway
 check_backlog
 
@@ -392,8 +500,17 @@ check_backlog
 # A single-line state file is a pre-upgrade leftover; it is read as a fingerprint
 # with no known start time rather than discarded, so an alert that is currently
 # open still closes properly instead of re-firing.
+#
+# The fingerprint is over the CODES, sorted so it is order-independent: the same
+# set of faults must hash the same however the checks ran. Hashing the sentences
+# is what made a single open alert re-post every five minutes, because
+# "after 74 min up" is a different string each run.
 mkdir -p "$STATE_DIR" 2>/dev/null || true
-fingerprint="$(printf '%s' "${problems[*]-}" | sha256sum | cut -c1-16)"
+fingerprint_input=""
+if [[ "${#codes[@]}" -gt 0 ]]; then
+  fingerprint_input="$(printf '%s\n' "${codes[@]}" | sort)"
+fi
+fingerprint="$(printf '%s' "$fingerprint_input" | sha256sum | cut -c1-16)"
 previous="none"
 previous_since=""
 if [[ -f "$STATE" ]]; then

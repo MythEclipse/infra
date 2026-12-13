@@ -63,6 +63,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 code = int(open(code_path).read().strip())
             except (FileNotFoundError, ValueError):
                 code = 200
+        elif self.path.startswith('/reverb'):
+            # The real reverb server answers 404 to a plain GET on any path. A
+            # 404 is still proof of a listener, which is all the check asks.
+            body = b'not found'
+            code = 404
         else:
             body = b'{"status":"healthy"}'
             code = 200
@@ -91,6 +96,10 @@ read -r PORT <"$WORK/port.fifo"
 if [[ -z "${PORT:-}" ]]; then echo "test harness: local server failed to start" >&2; exit 2; fi
 HEALTH_URL="http://127.0.0.1:$PORT/health"
 STATUS_URL="http://127.0.0.1:$PORT/status"
+# A URL that answers with an HTTP status proves a listener; port 1 is the
+# "nothing is listening" case (connection refused -> curl reports 000).
+REVERB_PROBE_URL="http://127.0.0.1:$PORT/reverb"
+REVERB_DOWN_URL="http://127.0.0.1:1/reverb"
 
 # --- stub bws: synthetic secrets, optional 429 on chosen call numbers -------
 cat >"$WORK/bin/bws" <<BSTUB
@@ -110,10 +119,15 @@ chmod +x "$WORK/bin/bws"
 # The refusal is the point. The watchdog must make NO outbound request with the
 # account's credential, so any attempt to reach discord.com is a test failure,
 # not a tolerated side effect.
+#
+# The argument vector of every call is recorded so a case can assert the
+# gateway report was fetched WITH `x-mutation-token` — without it the endpoint
+# answers in the liveness-only shape and every diagnostic check silently no-ops.
 cat >"$WORK/bin/curl" <<'CSTUB'
 #!/usr/bin/env bash
 url=""
 for a in "$@"; do case "$a" in http*) url="$a" ;; esac; done
+[[ -n "${CURL_LOG:-}" ]] && printf '%s\n' "$*" >>"$CURL_LOG"
 case "$url" in
   *discord.com*) echo "stub: BLOCKED outbound Discord request ($url)" >&2; exit 7 ;;
   http://127.0.0.1*|http://localhost*|"") ;;
@@ -130,8 +144,26 @@ printf '#!/usr/bin/env bash\nprintf "%%s" "$*" >"%s/psql-sql"\necho "${PSQL_BACK
   "$WORK" >"$WORK/bin/psql"
 chmod +x "$WORK/bin/psql"
 
-# --- stub systemctl: the unit is "active", and no crash loop ----------------
-printf '#!/usr/bin/env bash\ncase "$*" in *is-active*) echo active ;; *NRestarts*) echo 0 ;; esac\n' >"$WORK/bin/systemctl"
+# --- stub systemctl: both units "active", and no crash loop ----------------
+# `SYSTEMCTL_INACTIVE` names a unit that reports inactive, so a case can prove
+# the per-unit loop reports the unit that is actually down rather than a fixed
+# one. `SYSTEMCTL_SEEN` records every unit the script asked about, which is how
+# the "it looks at gmw and gmw-reverb, not gmw-backend" case is asserted.
+cat >"$WORK/bin/systemctl" <<SSTUB
+#!/usr/bin/env bash
+[[ -n "\${SYSTEMCTL_SEEN:-}" ]] && printf '%s\n' "\$*" >>"\$SYSTEMCTL_SEEN"
+unit=""
+for a in "\$@"; do case "\$a" in -p|--value|-q|--quiet|show|is-active) ;; *) unit="\$a" ;; esac; done
+case "\$*" in
+  *is-active*)
+    for u in \${SYSTEMCTL_INACTIVE//,/ }; do
+      [[ -n "\$u" && "\$u" == "\$unit" ]] && { echo inactive; exit 3; }
+    done
+    echo active
+    ;;
+  *NRestarts*) echo 0 ;;
+esac
+SSTUB
 chmod +x "$WORK/bin/systemctl"
 
 # --- stub journalctl: no boots, so the crash-loop check stays quiet ---------
@@ -143,6 +175,11 @@ export PATH="$WORK/bin:$PATH"
 # A gateway report with every field at its healthy value. Each case overrides
 # only what it is about, so a field added to the endpoint later defaults to
 # "fine" here instead of silently failing twenty cases.
+#
+# `monitoredGuilds` and `lastError` are included because the watchdog uses the
+# former to recognise the AUTHENTICATED snapshot and reads the latter for the
+# client-exited case. Both are absent from the liveness-only view, which is what
+# the "token rejected" case below exercises.
 status_json() { # status_json [jq filter...]
   local expr='{"state":"ready","connected":true,"everReady":true,
     "readySince":null,"downSince":null,"lastPacketAt":null,
@@ -159,12 +196,16 @@ invoke() { # invoke <fail_on> <status-json> [backlog] [status_url_override]
   BWS_STUB_FAIL_ON="${1:-}" \
     DATABASE_URL="postgres://stub/stub" PSQL_BACKLOG="${3:-0}" \
     STATE_DIR="$WORK/state" LOG="$WORK/log" BWS="$WORK/bin/bws" \
-    HEALTH_URL="$HEALTH_URL" STATUS_URL="${4:-$STATUS_URL}" UNIT="gmw-backend" \
+    HEALTH_URL="$HEALTH_URL" STATUS_URL="${4:-$STATUS_URL}" \
+    REVERB_URL="${REVERB_URL:-$REVERB_PROBE_URL}" \
+    MUTATION_TOKEN="${MUTATION_TOKEN-stub-token}" \
+    CURL_LOG="$WORK/curl-args" SYSTEMCTL_SEEN="$WORK/systemctl-seen" \
+    UNIT="gmw" REVERB_UNIT="gmw-reverb" \
     bash "$SCRIPT" >/dev/null 2>&1
 }
 fresh() {
   : >"$CAPTURE"; echo 0 >"$WORK/bws-calls"
-  rm -f "$WORK/state/state" "$WORK/log" "$WORK/psql-sql"
+  rm -f "$WORK/state/state" "$WORK/log" "$WORK/psql-sql" "$WORK/curl-args" "$WORK/systemctl-seen"
   printf '200' >"$WORK/status.code"
 }
 reds() { grep -c '🔴' "$CAPTURE" 2>/dev/null || true; }
@@ -195,6 +236,71 @@ echo "=== healthy system ==="
 fresh; invoke "" "$(status_json)"
 check "no alert" 0 "$(reds)"
 check "Bitwarden called once per run" 1 "$(calls)"
+
+echo "=== the two Rust units, not the retired gmw-backend ==="
+# The Node layout's units are gone; `deploy-direct.sh` retires gmw-backend,
+# gmw-frontend and gmw-proxy on every deploy. A watchdog still asking about them
+# reports a non-existent unit as down and never looks at the real ones.
+# `is-active` is asserted rather than a raw call count, because the script asks
+# about each unit more than once by design (liveness, then NRestarts).
+fresh; invoke "" "$(status_json)"
+check "probes gmw liveness" 1 "$(count_in 'is-active gmw$' "$WORK/systemctl-seen")"
+check "probes gmw-reverb liveness" 1 "$(count_in 'is-active gmw-reverb$' "$WORK/systemctl-seen")"
+check "never probes gmw-backend" 0 "$(count_in 'gmw-backend' "$WORK/systemctl-seen")"
+
+echo "=== reverb (WebSocket) unit down ==="
+fresh; SYSTEMCTL_INACTIVE="gmw-reverb" invoke "" "$(status_json)"
+SYSTEMCTL_INACTIVE=""
+check "one RED" 1 "$(reds)"
+check "names gmw-reverb" 1 "$(count_in 'gmw-reverb' "$CAPTURE")"
+check "does not blame gmw" 0 "$(count_in "unit gmw is" "$CAPTURE")"
+
+echo "=== reverb unit active but nothing listening ==="
+fresh; REVERB_URL="$REVERB_DOWN_URL" invoke "" "$(status_json)"
+REVERB_URL=""
+check "one RED" 1 "$(reds)"
+check "names the WebSocket server" 1 "$(logcount 'not answering')"
+
+echo "=== reverb answers 404: a listener, not a fault ==="
+fresh; invoke "" "$(status_json)"
+check "NO alert" 0 "$(reds)"
+
+echo "=== gateway report fetched with the operator token ==="
+# Without x-mutation-token the endpoint returns the liveness-only view, in which
+# every diagnostic field is absent and every check below silently no-ops.
+fresh; invoke "" "$(status_json)"
+check "sent x-mutation-token" 1 "$(count_in 'x-mutation-token' "$WORK/curl-args")"
+
+echo "=== token rejected: the endpoint answers with the liveness-only view ==="
+# `/discord/status` serves liveness only to an unauthenticated caller. If the
+# token is wrong the report still parses, so the watchdog must recognise the
+# shape and claim nothing rather than reading absent fields as healthy.
+fresh; invoke "" "$(status_json 'del(.monitoredGuilds) | del(.loginError) | del(.lastError) | del(.lastPacketAgoMs)')"
+check "NO alert" 0 "$(reds)"
+check "logged SKIP, claimed nothing" 1 "$(logcount 'liveness-only')"
+
+echo "=== Discord client exited: refused intents (4014) ==="
+# The Rust build keeps the process and HTTP up when `client.start()` fails, so
+# the only place this appears is `lastError`. This is the shape production was
+# in: state stayed "unknown" and the old script reported "never connected, no
+# login error recorded" every five minutes.
+fresh; invoke "" "$(status_json '.connected=false | .everReady=false
+  | .state="unknown" | .uptimeMs=9000000
+  | .lastError="Discord client exited with error: Disallowed gateway intents were provided"')"
+check "one RED" 1 "$(reds)"
+check "names the client exit" 1 "$(logcount 'client EXITED')"
+check "names the intent fix" 1 "$(logcount 'GUILD_MEMBERS')"
+check "does not repeat the field's own prefix" 0 "$(logcount 'EXITED — Discord client exited')"
+check "not misreported as never-connected" 0 "$(logcount 'NEVER connected')"
+
+echo "=== a recurring fault does not re-post as its numbers change ==="
+# The fingerprint used to hash the problem TEXT, which carries "after N min up".
+# A single open fault therefore re-posted every five minutes for over an hour.
+fresh
+for up in 900000 1200000 1500000 1800000; do
+  invoke "" "$(status_json ".connected=false | .everReady=false | .state=\"unknown\" | .uptimeMs=$up")"
+done
+check "four degraded runs post ONE alert" 1 "$(reds)"
 
 echo "=== no outbound Discord request, ever (the anti-selfbot rule) ==="
 # If this fires, the watchdog has gone back to probing Discord with the
@@ -238,10 +344,14 @@ echo "=== brief reconnect: normal, not an outage ==="
 fresh; invoke "" "$(status_json ".connected=false | .state=\"reconnecting\" | .downSince=$(( $(date +%s%3N) - 20000 ))")"
 check "NO alert" 0 "$(reds)"
 
-echo "=== down for 20 minutes: a real outage ==="
-fresh; invoke "" "$(status_json ".connected=false | .state=\"reconnecting\" | .downSince=$(( $(date +%s%3N) - 1200000 ))")"
+echo "=== down for 25 minutes: a real outage ==="
+# 25m30s, deliberately NOT a whole-minute multiple: the message floors to whole
+# minutes, and a fixture sitting exactly on a boundary flips between "25" and
+# "24" whenever the wall clock jitters by a few hundred ms between the harness
+# stamping `downSince` and the script reading the time.
+fresh; invoke "" "$(status_json ".connected=false | .state=\"reconnecting\" | .downSince=$(( $(date +%s%3N) - 1530000 ))")"
 check "one RED" 1 "$(reds)"
-check "reports the down duration" 1 "$(logcount 'disconnected for 20 min')"
+check "reports the down duration" 1 "$(logcount 'disconnected for 25 min')"
 
 echo "=== READY but silent: the wedged socket ==="
 fresh; invoke "" "$(status_json '.lastPacketAgoMs=900000')"
