@@ -173,6 +173,14 @@ jobs:
             "wiki.asepharyana.my.id:/health"
             "scraper.asepharyana.my.id:/health"
             "upload.asepharyana.my.id:/"
+            # gmw/imphnen share one block and the SPA is served by the app itself.
+            # The SPA paths are the ones that break when the catch-all points at a
+            # port the Rust rewrite retired, and /api/health alone does not catch
+            # it — that was 200 while /dashboard and /moderation were 502.
+            "gmw.asepharyana.my.id:/api/health"
+            "gmw.asepharyana.my.id:/dashboard"
+            "gmw.asepharyana.my.id:/moderation"
+            "imphnen.asepharyana.my.id:/dashboard"
           )
           for r in "${routes[@]}"; do
             u=${r%%:*}; p=${r#*:}

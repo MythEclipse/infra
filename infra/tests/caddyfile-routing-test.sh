@@ -20,12 +20,22 @@ ok() { PASS=$((PASS + 1)); printf '  ok   %s\n' "$1"; }
 no() { FAIL=$((FAIL + 1)); printf '  FAIL %s\n' "$1"; }
 
 # Extract one site block, from its opening line to the first line that is just
-# "}" — which is how this file closes every block. A block is a site address
-# followed by " {", so an anchored pattern keeps `dashboard.asepharyana.my.id`
-# out of the `wiki.` results.
+# "}" — which is how this file closes every block. A site address may list
+# several hosts on one line (`imphnen…, gmw… {`), so the opening line is split
+# on commas and each name compared exactly; that keeps `dashboard.asepharyana.my.id`
+# out of the `wiki.` results and still finds a shared block by either name.
 block() {
 	awk -v host="$1" '
-		index($0, host " {") == 1 { inside = 1 }
+		!inside {
+			line = $0
+			if (sub(/[[:space:]]*\{[[:space:]]*$/, "", line)) {
+				n = split(line, parts, ",")
+				for (i = 1; i <= n; i++) {
+					gsub(/^[[:space:]]+|[[:space:]]+$/, "", parts[i])
+					if (parts[i] == host) { inside = 1; break }
+				}
+			}
+		}
 		inside { print }
 		inside && $0 == "}" { exit }
 	' "$CADDYFILE"
@@ -90,6 +100,45 @@ if block 'wiki.asepharyana.my.id' | grep -qE 'reverse_proxy[[:space:]]+127\.0\.0
 	ok "the wiki block proxies the API on :4020"
 else
 	no "the wiki block never proxies :4020 — every API route is unreachable"
+fi
+
+# --- gmw/imphnen: the Rust app owns every surface, including the SPA ---------
+# The rewrite retired the Node serve.mjs on :4017. Any dial to it in this block
+# is a route to a port with no listener, which returns 502 while /api/* keeps
+# working — so the deploy's health probe looked fine and the site was down.
+GMWHOST='imphnen.asepharyana.my.id'
+if [[ -n "$(block "$GMWHOST")" ]]; then
+	ok "found the gmw/imphnen block"
+else
+	no "could not extract the gmw/imphnen block — the cases below would pass for the wrong reason"
+fi
+
+gmw_block="$(block "$GMWHOST")"
+if printf '%s' "$gmw_block" | grep -q '127\.0\.0\.1:4017'; then
+	no "the gmw block still dials :4017 — the Rust rewrite retired that listener"
+else
+	ok "the gmw block dials no retired port"
+fi
+
+# The SPA fall-through must reach the app itself.
+if printf '%s' "$gmw_block" | awk '/^[[:space:]]*handle \{/{h=1} h&&/reverse_proxy[[:space:]]+127\.0\.0\.1:4001/{f=1} END{exit !f}'; then
+	ok "the gmw SPA fall-through reaches :4001"
+else
+	no "the gmw SPA fall-through does not reach :4001 — every page 502s"
+fi
+
+# Assets must be matched where the app serves them, and go to the app.
+if printf '%s' "$gmw_block" | grep -qE '@assets path .*/build/assets/\*'; then
+	ok "the gmw asset matcher covers /build/assets/*"
+else
+	no "the gmw asset matcher misses /build/assets/* — the shell loads with no JS"
+fi
+
+# And the asset handler must not be a second dead upstream.
+if printf '%s' "$gmw_block" | awk '/handle @assets/{h=1} h&&/reverse_proxy/{print; exit}' | grep -q '127\.0\.0\.1:4001'; then
+	ok "the gmw asset handler proxies :4001"
+else
+	no "the gmw asset handler does not proxy :4001"
 fi
 
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"

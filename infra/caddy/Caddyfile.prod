@@ -58,7 +58,8 @@ dashboard.asepharyana.my.id {
 #   /api/*  REST        -> :4001   (app.use "/api/")
 #   /trpc/* oRPC (WS)   -> :4001   (app.all "/trpc/*")
 #   /ws     gateway/PCM -> :4001   (upgrade guard, startsWith "/ws")
-#   /       SPA shell   -> :4017   (serve.mjs, hashed assets + SPA fallback)
+#   /       SPA shell   -> :4001   (the Rust app; the Node serve.mjs on :4017
+#                                   was retired with the rewrite)
 #
 # The backend routes are matched with `handle` blocks rather than one
 # catch-all reverse_proxy, because handle blocks are mutually exclusive and are
@@ -74,12 +75,17 @@ imphnen.asepharyana.my.id, gmw.asepharyana.my.id {
 	}
 
 	# Hashed Vite assets are immutable for a year. The shell must revalidate or a
-	# deploy strands browsers on asset URLs that no longer exist — same split
-	# serve.mjs applies, so the SPA fallback keeps working either way.
-	@assets path /assets/*
+	# deploy strands browsers on asset URLs that no longer exist.
+	#
+	# The Rust rewrite serves these itself, under `/build/assets/*` (the path its
+	# own HTML references), not the `/assets/*` the retired Node `serve.mjs`
+	# exposed on :4017. Matching `/assets/*` here sent every asset to a port with
+	# no listener, so the shell loaded with no JS — 502 on the page, 404 on each
+	# asset. `/assets/*` is kept for anything still emitting the bare prefix.
+	@assets path /build/assets/* /assets/*
 	handle @assets {
 		header Cache-Control "public, max-age=31536000, immutable"
-		reverse_proxy 127.0.0.1:4017
+		reverse_proxy 127.0.0.1:4001
 	}
 
 	# Gateway events and the oRPC WebSocket both ride an Upgrade. `flush_interval
@@ -118,9 +124,11 @@ imphnen.asepharyana.my.id, gmw.asepharyana.my.id {
 		}
 	}
 
-	# Everything else is the SPA.
+	# Everything else is the SPA, which the Rust app serves on :4001 (the Node
+	# `serve.mjs` on :4017 was retired with the rewrite — pointing here made every
+	# page 502 while /api/* stayed 200).
 	handle {
-		reverse_proxy 127.0.0.1:4017 {
+		reverse_proxy 127.0.0.1:4001 {
 			transport http {
 				keepalive 120s
 				max_conns_per_host 100
