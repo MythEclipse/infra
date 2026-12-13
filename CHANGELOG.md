@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The `gmw-watchdog` now watches the two units the Rust build actually installs**, `gmw` and `gmw-reverb`, instead of the retired `gmw-backend`. It also probes the WebSocket server on `:8080`, and its systemd unit is ordered after `gmw.service` rather than a unit that no longer exists.
+- **The watchdog reads `/api/discord/status` with `x-mutation-token`.** The endpoint serves a liveness-only view to an unauthenticated caller, in which every diagnostic field (`loginError`, `lastError`, `lastPacketAgoMs`, `monitoredGuilds`) is absent — the checks parsed that shape as healthy. A report without `monitoredGuilds` is now treated as unobservable rather than fine.
 - **Caddy replaced nginx for the `gmw` and `imphnen` routes**, and now serves the `dcbot` landing page and dashboard.
 - **`/dashboard` is served by the SPA**, not by the API's branded page, and `/api/auth` routes to the API so `better-auth` is reachable.
 - **Hindsight's gate is password-only through `forward_auth`** — matching imrnes — with `basic_auth`'s username dropped; `/login` and `/logout` are exempt from the matcher, which is what stopped the infinite redirect.
@@ -36,6 +38,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The `gmw-watchdog` no longer re-posts one open fault every five minutes.** The dedup fingerprint hashed the problem text, which carries a growing "after N min up"; it now hashes a stable fault code. Production re-posted a single alert 30 times in 74 minutes.
+- **The `gmw-watchdog` reports a dead Discord client task**, which is how the Rust build surfaces a refused gateway intent (`4014 Disallowed intent(s).`): the process and HTTP stay up, `state` remains `unknown`, and the old script reported "never connected, no login error recorded" indefinitely while the real reason sat unread in `lastError`.
 - **`bws-env` no longer reports a CDN stall as an unreachable Bitwarden.** A stalled edge is a different failure from a dead endpoint, and calling it unreachable sent the operator to rotate a token that was fine.
 - **The `gmw-watchdog` reads the gateway's own status instead of probing `/users/@me`**, so its alert is readable and its all-clear actually says something.
 - **Bitwarden rate limits are no longer reported as a dead token**, and the unit no longer needs `DISCORD_TOKEN`.
