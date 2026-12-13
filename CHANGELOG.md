@@ -38,7 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **The `gmw-watchdog` no longer re-posts one open fault every five minutes.** The dedup fingerprint hashed the problem text, which carries a growing "after N min up"; it now hashes a stable fault code. Production re-posted a single alert 30 times in 74 minutes.
+- **The `gmw-watchdog` posts one message per failure and stays quiet while it persists.** A still-broken service no longer re-alerts every run; a fault open past `REMINDER_SEC` (6h) gets a single message labelled a reminder, one per window rather than one per run.
+- **The `gmw-watchdog` no longer records an undelivered alert as sent.** `send_content` discarded the HTTP status and always returned success, so one webhook failure (Discord 400, transport error, deleted webhook) silenced the fault permanently — every later run matched the state it had just written. It now propagates the status and writes state only on a delivered post.
+- **The `gmw-watchdog` no longer re-posts one open fault on every run.** The dedup fingerprint hashed the problem text, which carries a growing "after N min up", so a single open fault produced a new fingerprint almost every run. It now hashes a stable fault code: six consecutive runs against the live fault produced one post.
 - **The `gmw-watchdog` reports a dead Discord client task**, which is how the Rust build surfaces a refused gateway intent (`4014 Disallowed intent(s).`): the process and HTTP stay up, `state` remains `unknown`, and the old script reported "never connected, no login error recorded" indefinitely while the real reason sat unread in `lastError`.
 - **`bws-env` no longer reports a CDN stall as an unreachable Bitwarden.** A stalled edge is a different failure from a dead endpoint, and calling it unreachable sent the operator to rotate a token that was fine.
 - **The `gmw-watchdog` reads the gateway's own status instead of probing `/users/@me`**, so its alert is readable and its all-clear actually says something.
