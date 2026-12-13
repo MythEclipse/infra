@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **The `gmw` and `imphnen` sites serve the SPA again.** The Rust rewrite retired the Node `serve.mjs` on `:4017`, but Caddy still sent the SPA fall-through and the asset handler there, so every page returned 502 while `/api/health` stayed 200 — which is why the deploy's own health probe reported success. Both now proxy `:4001`, and the asset matcher covers `/build/assets/*`, the path the Rust app's HTML actually references.
+- **The infra deploy's route check covers `gmw`/`imphnen`.** It probed only `/api/health`, so a dead SPA upstream shipped green. It now checks `/dashboard` and `/moderation` on both hosts.
+- **`caddyfile-routing-test.sh` covers the `gmw`/`imphnen` block**, and its block extractor handles a shared multi-host site address (`imphnen…, gmw… {`), which it previously could not parse at all.
+
 ### Added
 
 - **A password-gated Hindsight reverse proxy** at `hindsight.asepharyana.my.id`, serving the control-plane dashboard at `/` with the API kept on `/v1`.
