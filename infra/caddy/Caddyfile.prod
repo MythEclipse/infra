@@ -111,6 +111,28 @@ imphnen.asepharyana.my.id, gmw.asepharyana.my.id {
 		}
 	}
 
+	# Laravel Echo (Reverb) websocket. The browser connects to /app/{key}?... on
+	# this host: Laravel Echo's Pusher client leaves wsPath empty, so the socket
+	# lands here, not on :8080 directly. Without a route the SPA catch-all
+	# answered 404, the browser never connected, and every realtime refresh
+	# (message_created, message_analyzed, analysis_queue_status) died silently —
+	# the dashboard looked static until a manual refresh. Reverb itself allows
+	# the gmw/imphnen origins via REVERB_APP_ALLOWED_ORIGINS.
+	@reverb path /app /app/*
+	handle @reverb {
+		reverse_proxy 127.0.0.1:8080 {
+			flush_interval -1
+			transport http {
+				keepalive 120s
+				max_conns_per_host 100
+				dial_timeout 3s
+				response_header_timeout 300s
+				read_timeout 300s
+				write_timeout 300s
+			}
+		}
+	}
+
 	handle /api/* {
 		reverse_proxy 127.0.0.1:4001 {
 			transport http {

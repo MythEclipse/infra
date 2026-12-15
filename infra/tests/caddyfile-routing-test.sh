@@ -141,5 +141,21 @@ else
 	no "the gmw asset handler does not proxy :4001"
 fi
 
+# --- gmw/imphnen: the Reverb websocket must reach :8080 ---------------------
+# Laravel Echo's Pusher client opens /app/{key} on this host. Without a handle
+# for /app/* the SPA catch-all answered 404 and every realtime refresh died —
+# the dashboard looked static until a manual reload.
+if printf '%s' "$gmw_block" | grep -qE '@reverb path /app'; then
+	ok "the gmw block matches /app for the Reverb socket"
+else
+	no "the gmw block has no /app matcher — Echo cannot connect, pages look static"
+fi
+
+if printf '%s' "$gmw_block" | awk '/handle @reverb/{h=1} h&&/reverse_proxy/{print; exit}' | grep -q '127\.0\.0\.1:8080'; then
+	ok "the gmw Reverb handler proxies :8080"
+else
+	no "the gmw Reverb handler does not proxy :8080 — realtime refreshes never fire"
+fi
+
 printf '\n%d passed, %d failed\n' "$PASS" "$FAIL"
 [[ "$FAIL" -eq 0 ]] || exit 1
