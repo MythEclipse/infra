@@ -1,13 +1,13 @@
 # Infra — Reverse Proxy & VPS Config
 
-Config produksi untuk **orangevps** (Caddy reverse proxy + firewall + systemd drop-ins).
+Config produksi untuk **orangevps** (Caddy reverse proxy + firewall + systemd units/scripts).
 
 ## Caddy (`caddy/`)
 
 - `Caddyfile.prod` — **source of truth** untuk `/etc/caddy/Caddyfile`.
 - Site pattern: `<service>.asepharyana.my.id` / `.web.id` → `import proxy <port>`.
 - Auto-TLS Let's Encrypt; HTTP/3 default.
-- Deploy: push `infra/caddy/**` ke `main` → workflow `caddy-deploy.yml` sync + reload + verify.
+- Deploy: push `infra/**` ke `main` → workflow `infra-deploy.yml` (validasi Caddyfile, test host script, sync + reload + verifikasi rute).
 
 ### Update site baru
 ```caddyfile
@@ -29,12 +29,14 @@ Commit + push → CI reload caddy → cek `curl -sI https://myservice.asepharyan
 
 - `targets.yml` — file_sd targets untuk Prometheus (node-exporter, app /metrics).
 
-## systemd (`systemd/`)
+## systemd (`systemd/`) & scripts (`scripts/`)
 
-- `scraper-otel.conf` — drop-in OTEL exporter untuk `scraper.service`.
+- `systemd/` — unit/drop-in yang dipasang ke VPS (`gmw-watchdog`, `hermyhq`, `tmp-reaper`, `scraper-otel.conf`).
+- `scripts/` — host scripts yang dipasang ke `/usr/local/bin` (`bws-env`, `bws-exec`, `gmw-watchdog.sh`, `tmp-reaper.sh`).
 
 ## Deployment Model
 
-Repo `asepharyana/infra` TIDAK build aplikasi. Aplikasi deploy via repo masing-masing
-(`hub`, `scraper`, `mcpedia`) dengan `nix build → nix copy → nix-env --profile → systemctl restart`.
-Repo ini hanya mengelola config yang di-sync manual/CI ke VPS.
+Repo `MythEclipse/infra` TIDAK build aplikasi. Aplikasi deploy dari repo masing-masing
+(`hub`, `GMW`, `scraper`, `TeleUploader`, `pr-agent-server`, `zeavis-edu`, ...) lewat
+workflow deploy masing-masing (build di GitHub Actions → SSH ke VPS → `systemctl restart`).
+Repo ini hanya mengelola config yang di-sync ke VPS lewat `infra-deploy.yml`.
