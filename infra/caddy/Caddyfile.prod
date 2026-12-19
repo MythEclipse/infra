@@ -167,6 +167,11 @@ scraper.asepharyana.my.id, api.asepharyana.my.id, scraper.asepharyana.web.id, ap
 	import proxy 4091
 }
 
+# Rusttel observability — metrics/logs/traces dashboard + OTLP HTTP ingest.
+otel.asepharyana.my.id {
+	import proxy 8000
+}
+
 9router.asepharyana.my.id {
 	# LLM streaming: 9router combo models punya TTFT sampe 30-40s (deepseek,
 	# fallback chain). Default (proxy) response_header_timeout 30s / read 60s
