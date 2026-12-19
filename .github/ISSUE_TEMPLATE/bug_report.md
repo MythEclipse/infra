@@ -3,7 +3,7 @@ name: Bug Report
 about: Create a report to help us improve
 title: '[Bug] '
 labels: bug
-assignees: asepharyana
+assignees: MythEclipse
 ---
 
 ## Description
@@ -27,10 +27,10 @@ A clear and concise description of what actually happened, including any error m
 
 ## Environment
 
-- OS: [e.g. Ubuntu 22.04, macOS 14.0]
-- Browser (if applicable): [e.g. Chrome 120, Firefox 121]
-- Version / Commit: [e.g. v1.0.0, commit 3a2b1c4]
-- Runtime: [e.g. Node 20, Docker 24]
+- OS: [e.g. Ubuntu 24.04]
+- Host / service: [e.g. orangevps, caddy.service]
+- Config / Commit: [e.g. commit 3a2b1c4]
+- Runtime: [e.g. systemd, Caddy 2.x]
 
 ## Additional Context
 

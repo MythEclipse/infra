@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- **Retired stacks dropped from the repo to match what actually runs on orangevps.** Removed Caddy site blocks for dead upstreams (`dashboard` :4013, `wiki`/`mcpedia` :4016/:4020, `mcp` :4021, `hamc` :4024, `dev` :3000 — all answering 502), the dead `hermyhq` systemd units, the stale `Caddyfile.prod.bak-hindsight-pre` backup, the misplaced `99-ssh-optimization.conf` (an sshd snippet, not sysctl), the legacy ADR archive about Docker/submodules, and Prometheus targets for retired services (`gmw-discord-gateway` :4018, `mcpedia-api` :4020).
+- **Docs rewritten for the current stack.** `README.md`, `infra/README.md`, `CONTRIBUTING.md`, `docs/troubleshooting.md`, `docs/tailscale-networking.md`, `docs/add-new-app.md` now describe Caddy + native systemd + bws-exec + Tailscale as it runs today, instead of the old monorepo/Docker/Dapr/NATS/Traefik setup.
+- **CI route check no longer probes removed sites.** The `wiki` probe was what failed the last deploy run; the deploy workflow now probes only live routes (hub, scraper, upload, otel, dcbot, gmw/imphnen).
+- **`scraper-otel.conf` is synced as a real drop-in.** Moved to `infra/systemd/scraper.service.d/otel.conf`; the workflow preserves the relative path instead of writing an ignored `/etc/systemd/system/scraper-otel.conf`.
+
 ### Fixed
 
 - **The `gmw` and `imphnen` sites serve the SPA again.** The Rust rewrite retired the Node `serve.mjs` on `:4017`, but Caddy still sent the SPA fall-through and the asset handler there, so every page returned 502 while `/api/health` stayed 200 — which is why the deploy's own health probe reported success. Both now proxy `:4001`, and the asset matcher covers `/build/assets/*`, the path the Rust app's HTML actually references.
@@ -25,25 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The `gmw-watchdog` now watches the two units the Rust build actually installs**, `gmw` and `gmw-reverb`, instead of the retired `gmw-backend`. It also probes the WebSocket server on `:8080`, and its systemd unit is ordered after `gmw.service` rather than a unit that no longer exists.
 - **The watchdog reads `/api/discord/status` with `x-mutation-token`.** The endpoint serves a liveness-only view to an unauthenticated caller, in which every diagnostic field (`loginError`, `lastError`, `lastPacketAgoMs`, `monitoredGuilds`) is absent — the checks parsed that shape as healthy. A report without `monitoredGuilds` is now treated as unobservable rather than fine.
 - **Caddy replaced nginx for the `gmw` and `imphnen` routes**, and now serves the `dcbot` landing page and dashboard.
-- **`/dashboard` is served by the SPA**, not by the API's branded page, and `/api/auth` routes to the API so `better-auth` is reachable.
 - **Hindsight's gate is password-only through `forward_auth`** — matching imrnes — with `basic_auth`'s username dropped; `/login` and `/logout` are exempt from the matcher, which is what stopped the infinite redirect.
 - **Prometheus `file_sd` targets are synced to `/var/lib/prometheus`**, not `/etc`, where the exporter could not read them.
 
-- Restructured the repository into a lightweight hub repo with standalone app submodules.
-- Simplified root tooling to plain `package.json` scripts and per-service commands.
-- Kept infrastructure, deployment workflows, and documentation in the root hub repo.
-- Cleaned up Traefik SSL config: removed legacy `asephstech`/`asephscloud` cert references, synced volume mounts, fixed `api.insecure`.
-- Pruned `.env.example` from 145 legacy vars (Firebase, Discord, Coolify, Portainer, YouTube, etc.) to 30 focused vars.
-- Optimized `scraper.Dockerfile`: removed Node.js and Chromium from runtime image.
-- Simplified CI/CD workflows: removed orphan container reference, commented code blocks.
-- Cleaned up scripts: removed stale MySQL config, fixed package references, simplified update-deps.
-- Added NATS + JetStream message broker infrastructure (`infra/compose/nats.yml`).
-- Added Dapr runtime infrastructure: placement service, sidecar pattern, pub/sub + state store components.
-- Integrated Dapr sidecar into scraper service (`infra/compose/scraper.yml`).
-- Updated deployment order: shared → NATS → Dapr → Traefik → apps.
-- Added `docs/add-dapr-service.md` guide for adding Dapr to new services.
-
-### Fixed
+### Fixed (watchdog & secrets)
 
 - **The `gmw-watchdog` posts one message per failure and stays quiet while it persists.** A still-broken service no longer re-alerts every run; a fault open past `REMINDER_SEC` (6h) gets a single message labelled a reminder, one per window rather than one per run.
 - **The `gmw-watchdog` no longer records an undelivered alert as sent.** `send_content` discarded the HTTP status and always returned success, so one webhook failure (Discord 400, transport error, deleted webhook) silenced the fault permanently — every later run matched the state it had just written. It now propagates the status and writes state only on a delivered post.
@@ -54,24 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Bitwarden rate limits are no longer reported as a dead token**, and the unit no longer needs `DISCORD_TOKEN`.
 - **The auto-merge gate no longer reads its own check run**, which had it waiting on itself.
 
-### Removed
-
-- Removed deprecated services from apps, compose files, Dockerfiles, Traefik routes, and workflows.
-- Removed stale monorepo orchestration configs and hook tooling from the root repo.
-- Removed `.nvmrc` (duplicate of `.node-version`), `renovate.json` (using dependabot).
-- Removed stale documentation: `dependency-map.md`, `observability.md`, `handoff-log.jsonl`, `quality-gates.json`, `workflow-state.json`.
-- Removed deprecated `docs/superpowers/` design docs.
-- Removed `infra/config/mysql/` (no active MySQL service) and `docs/config/squid.conf.archived`.
-- Removed the `llm-api` service (retired from prod), the `lidm` site blocks (project decommissioned), and the retired `tools` targets; route verification was repaired alongside.
-- Removed the inert auto-merge workflow copy that duplicated `.github/workflows/`, and the `npm` entry, since this repo has no `package.json`.
-
 ## [2026-08-02]
 
 ### Changed
 
-- **Infra overhaul**: Docker + Traefik dihapus dari produksi → Caddy 2.11.4 (reverse proxy, auto-TLS LE, HTTP/3) + Nix/systemd services.
-- **Port migration**: semua service pindah ke port 4000-an (hub 4003, tools 4007/4008, scraper 4091, llm-api 4010, dll).
-- **DB via PgBouncer pool**: semua service konek ke imrnes 100.121.180.82:6432 (bukan :5432 langsung).
-- **Secrets**: Bitwarden Secrets Manager (BWS) sebagai central secret store, wrapper bws-exec.
-- **Flake**: dibatasi x86_64-linux (nixpkgs 26.11 drop darwin).
-
+- **Infra overhaul**: Docker + Traefik dihapus dari produksi → Caddy 2.11.4 (reverse proxy, auto-TLS LE, HTTP/3) + native systemd services.
+- **Port migration**: semua service pindah ke port 4000-an (hub 4003, scraper 4091, dst).
+- **Secrets**: Bitwarden Secrets Manager (BWS) sebagai central secret store, wrapper `bws-exec` / `bws-env`.

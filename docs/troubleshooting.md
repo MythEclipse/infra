@@ -1,494 +1,264 @@
 # Troubleshooting
 
-Kumpulan solusi untuk masalah umum di infrastruktur `asepharyana/infra` (orangevps).
-
-> **Catatan (2026-08-02):** Produksi sekarang Caddy + Nix/systemd. Section Traefik/Docker di bawah adalah LEGACY — Docker dan Traefik dihapus dari produksi; gunakan hanya sebagai referensi historis.
+Kumpulan solusi untuk masalah umum di infrastruktur `MythEclipse/infra` (orangevps).
+Semua service produksi berjalan native via systemd; tidak ada Docker Compose,
+Traefik, Dapr, atau NATS di stack ini. Satu-satunya container Docker adalah
+`9router-vpn-proxy` (gluetun untuk 9Router), di luar jalur Caddy.
 
 ## Daftar Isi
 
-- [Deployment](#deployment)
-- [Dapr](#dapr)
-- [NATS](#nats)
-- [Tailscale / Networking](#tailscale--networking)
+- [Deployment (CI)](#deployment-ci)
 - [Caddy](#caddy)
-- [Database](#database)
-- [Submodule](#submodule)
+- [systemd / Service](#systemd--service)
+- [Host Scripts (bws, watchdog, tmp-reaper)](#host-scripts-bws-watchdog-tmp-reaper)
+- [Tailscale / Networking](#tailscale--networking)
+- [Database & Redis](#database--redis)
+- [Prometheus / Observability](#prometheus--observability)
+- [Hindsight](#hindsight)
+- [Disk & /tmp](#disk--tmp)
 
 ---
 
-## Deployment
+## Deployment (CI)
 
-### Workflow deploy gagal: "Secrets not fully configured"
+Workflow: `.github/workflows/infra-deploy.yml` — trigger push ke `main` yang
+menyentuh `infra/**`, atau `workflow_dispatch`.
 
-**Penyebab:** Salah satu GitHub secrets tidak diset.
+Langkah: validasi Caddyfile → test `infra/tests/*-test.sh` → sync Caddyfile →
+sync `infra/systemd/**` → sync `infra/scripts/*` → arm timer → sync Prometheus
+targets → reload Caddy → verify routes.
 
-**Solusi:** Cek secrets di Settings > Secrets and variables > Actions:
+### Workflow gagal di "Setup SSH key" / "Secrets not configured"
 
-| Secret | Status |
-|--------|--------|
-| `SSH_PRIVATE_KEY` | Wajib |
-| `VPS_HOST` | Wajib (`45.127.35.244`) |
-| `VPS_USER` | Wajib (`root`) |
-| ~~`VPS_TARGET_DIR`~~ | Tidak dipakai lagi (CI baru tidak checkout VPS) |
-| `ENV_FILE_PRODUCTION` | Wajib |
+Cek secrets repo di Settings → Secrets and variables → Actions:
 
-### Workflow build gagal: "Submodule commit not fetchable"
+| Secret | Nilai |
+|--------|-------|
+| `SSH_PRIVATE_KEY` | private key untuk user SSH di orangevps |
+| `VPS_HOST` | `45.127.35.244` |
+| `VPS_USER` | user SSH (mis. `code`) |
 
-**Penyebab:** Commit SHA dari `repository_dispatch` belum tersedia di remote submodule repo (eventual consistency).
+`FLAKEHUB_TOKEN` tidak dipakai workflow ini.
 
-**Solusi:** Workflow akan retry hingga 5 menit. Jika masih gagal:
+### Workflow gagal di "Verify routes"
+
+Salah satu host di daftar `routes` mengembalikan 000/502/503/504. Cek upstream:
 
 ```bash
-# Cek apakah commit ada di remote
-git ls-remote https://github.com/asepharyana/scraper.git <SHA>
-
-# Trigger ulang dispatch dari submodule repo, atau push langsung ke hub
+ssh code@45.127.35.244
+systemctl status <service>
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:<port>/
 ```
 
-### Push manifest gagal: conflict di main
+Jangan tambahkan host ke `routes` bila upstream-nya memang sudah tidak ada —
+hapus site block-nya dari `Caddyfile.prod` dan test terkait.
 
-**Penyebab:** Ada commit lain yang masuk sebelum workflow selesai.
+### Workflow gagal di "Test host scripts"
 
-**Solusi:** Workflow otomatis retry rebase 3 kali. Jika semua gagal:
+Jalankan lokal:
 
 ```bash
-# Manual fix di lokal
-git pull --rebase origin main
-# resolve conflict
-git push origin main
+for t in infra/tests/*-test.sh; do bash "$t"; done
 ```
 
----
+### Perubahan belum sampai ke VPS
 
-## Dapr
-
-### Dapr sidecar tidak connect ke placement
-
-**Gejala:** Container `scraper-api-dapr` restart loop. Log: `failed to connect to placement`
-
-**Diagnosis:**
+Push ke `main` harus lewat PR. Cek run terakhir:
 
 ```bash
-# Cek log sidecar
-docker logs scraper-api-dapr --tail 50
-
-# Cek apakah placement service running
-docker ps -a | grep dapr-placement
-docker logs dapr-placement --tail 20
-
-# Cek konektivitas
-docker exec scraper-api-dapr curl -s http://dapr-placement:50005
-```
-
-**Solusi:**
-
-```bash
-# Restart placement dulu, lalu sidecar
-docker compose -f infra/compose/dapr.yml up -d --force-recreate
-sleep 5
-docker compose -f infra/compose/scraper.yml up -d --force-recreate scraper-api-dapr
-```
-
-### Dapr pub/sub tidak bekerja
-
-**Gejala:** Event di-publish tapi tidak sampai ke subscriber.
-
-**Diagnosis:**
-
-```bash
-# Cek komponen Dapr
-curl http://localhost:3500/v1.0/components
-
-# Cek health sidecar
-curl http://localhost:3500/v1.0/healthz
-
-# Cek Redis (backend pub/sub)
-docker exec redis redis-cli ping
-```
-
-**Solusi:**
-
-```bash
-# Restart sidecar
-docker restart scraper-api-dapr
-
-# Jika Redis bermasalah, restart juga
-docker restart redis
-```
-
-### Dapr state store error: "key not found"
-
-**Penyebab:** Key belum ada di state store, atau prefix berbeda.
-
-**Diagnosis:**
-
-```bash
-# Cek state langsung di Redis
-docker exec redis redis-cli KEYS 'dapr*'
-
-# State store menggunakan prefix "dapr"
-# Format key: dapr || <app-id> || <key>
+gh run list --repo MythEclipse/infra --limit 5
+gh run view <run-id> --log-failed
 ```
 
 ---
 
-## NATS
+## Caddy
 
-### NATS tidak bisa start
-
-**Gejala:** Container NATS restart loop.
-
-**Diagnosis:**
+- Config live: `/etc/caddy/Caddyfile` (source of truth: `infra/caddy/Caddyfile.prod`).
+- Service: `caddy.service`, admin API `127.0.0.1:2019`, log via journal.
 
 ```bash
-docker logs nats --tail 50
+sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+sudo systemctl reload caddy
+sudo journalctl -u caddy -n 100 --no-pager
 ```
 
-**Solusi:** Kemungkinan korupsi data JetStream:
+### 502 Bad Gateway
+
+Upstream di `127.0.0.1:<port>` tidak listen. Cek:
 
 ```bash
-# Backup dulu volume data
-docker run --rm -v nats_data:/data -v /tmp:/backup alpine cp -r /data /backup/nats_data_backup
-
-# Hapus volume dan recreate
-docker compose -f infra/compose/nats.yml down
-docker volume rm asepharyana-hub_nats_data
-docker compose -f infra/compose/nats.yml up -d
+ss -ltnp | grep <port>
+systemctl status <service>
 ```
 
-### JetStream stream overflow
+### Perubahan Caddyfile tidak berefek
 
-**Gejala:** Disk penuh, NATS lambat.
-
-**Diagnosis:**
+Pastikan sudah merge ke `main` (CI yang sync), atau sync manual:
 
 ```bash
-# Cek ukuran volume
-docker system df | grep nats_data
-du -sh /var/lib/docker/volumes/nats_data/_data/
-
-# Cek stream info
-nats stream list
-nats stream info <stream-name>
+sudo cp /etc/caddy/Caddyfile /etc/caddy/Caddyfile.bak-previous
+sudo cp /tmp/Caddyfile.new /etc/caddy/Caddyfile
+sudo systemctl reload caddy
 ```
 
-**Solusi:**
+### TLS / sertifikat
 
-```bash
-# Purge stream tertentu (data hilang)
-nats stream purge <stream-name>
-
-# Atau tambah limit stream via NATS config
-```
-
-### "Slow Consumer" warning
-
-**Gejala:** Log NATS menampilkan "slow consumer".
-
-**Diagnosis:**
-
-```bash
-curl http://localhost:8222/varz | jq '.slow_consumers'
-```
-
-**Solusi:**
-- Scale consumer (tambah worker)
-- Percepat processing message
-- Kurangi ukuran payload
+Caddy mengurus Let's Encrypt otomatis. Cek log `journalctl -u caddy | grep -i acme`.
+Pastikan port 80/443 terbuka di firewall.
 
 ---
 
-## Traefik
+## systemd / Service
 
-### Traefik tidak routing ke service
-
-**Gejala:** 404 atau 503 dari Traefik.
-
-**Diagnosis:**
+Daftar unit yang dikelola repo ini: `gmw-watchdog.service` + `.timer`,
+`tmp-reaper.service` + `.timer`, drop-in `scraper.service.d/otel.conf`.
+Service aplikasi lain (`hub`, `gmw`, `gmw-reverb`, `scraper`, `teleuploader`,
+`pr-agent-server`, `rusttel`, `hindsight*`, `dcbot-web`, `zeavis-*`, `9router`)
+dideploy dari repo masing-masing.
 
 ```bash
-# Cek apakah service container running
-docker ps -a | grep scraper-api
-
-# Cek log Traefik
-docker logs traefik --tail 50
-
-# Cek apakah container ada di network yang benar
-docker network inspect app-shared-net | grep scraper-api
-
-# Test routing langsung
-curl -H "Host: scraper.asepharyana.my.id" http://localhost/
+systemctl list-units --type=service --state=running
+systemctl status <unit> --no-pager
+journalctl -u <unit> -n 100 --no-pager
+systemctl restart <unit>
 ```
 
-**Solusi:**
+### Drop-in tidak terbaca
+
+Drop-in harus berada di `/etc/systemd/system/<unit>.service.d/*.conf`.
+Repo menyimpan `infra/systemd/scraper.service.d/otel.conf` dan workflow
+mempertahankan path relatifnya. Setelah sync, workflow menjalankan
+`systemctl daemon-reload`. Cek:
 
 ```bash
-# Pastikan service terdaftar di apps.yaml
-# Pastikan container join app-shared-net
-# Restart Traefik
-docker compose -f infra/compose/traefik.yml up -d --force-recreate
+systemctl cat scraper.service | grep -A5 otel
 ```
 
-### TLS certificate error
+### Service gagal start dengan 203/EXEC
 
-**Gejala:** Browser menampilkan warning certificate.
+Binary/script yang dirujuk `ExecStart` tidak ada atau tidak executable.
+Script host dipasang di `/usr/local/bin/` (mis. `bws-exec`, `bws-env`).
 
-**Diagnosis:**
+---
+
+## Host Scripts (bws, watchdog, tmp-reaper)
+
+### `bws-env` / `bws-exec`
+
+Wrapper Bitwarden Secrets Manager. `bws-exec <app> <command>` mengambil secret
+app tersebut (prefix `<app>_`) dan menjalankannya dengan environment itu.
+
+- Test offline: `bash infra/tests/bws-env-test.sh`
+- Error "CDN stall" vs "unreachable": pesan dibedakan supaya tidak salah
+  menuduh token mati.
+- Rate limit Bitwarden (429) tidak dilaporkan sebagai token mati.
+
+### `gmw-watchdog`
+
+Timer 5 menit; mengecek `gmw.service`, `gmw-reverb.service`, HTTP `:4001`,
+WebSocket `:8080`, status Discord gateway terautentikasi (`x-mutation-token`),
+dan antrean moderasi. Alert dikirim ke webhook Discord, satu pesan per fault.
 
 ```bash
-# Cek sertifikat di host
-ls -la /root/asepharyana.my.id.pem
-openssl x509 -in /root/asepharyana.my.id.pem -text -noout | head -20
-
-# Cek apakah Traefik bisa mount
-docker exec traefik ls -la /etc/traefik/certs/
+systemctl status gmw-watchdog.timer
+systemctl start gmw-watchdog.service
+journalctl -u gmw-watchdog.service -n 50 --no-pager
+bash infra/tests/gmw-watchdog-test.sh
 ```
 
-**Solusi:**
-- Update sertifikat di host
-- Restart Traefik
-- Jika path berbeda, set environment variable `TRAEFIK_CERT_*`
+### `tmp-reaper`
 
-### Rate limit terlalu ketat
-
-**Gejala:** Request legitimate di-block.
-
-**Diagnosis:**
+Timer hourly; membersihkan `/tmp` (tmpfs) dengan denylist-first. Default script
+adalah report-only; unit memanggil `--apply`.
 
 ```bash
-# Cek rate-limit config di middlewares.yaml
-# Current: average 100, burst 50
-```
-
-**Solusi:** Ubah nilai `average` dan `burst` di `infra/traefik/dynamic/middlewares.yaml`, lalu reload:
-
-```bash
-docker kill --signal HUP traefik
-# atau
-docker exec traefik kill -HUP 1
+systemctl status tmp-reaper.timer
+/usr/local/bin/tmp-reaper.sh          # laporan saja
+journalctl -u tmp-reaper.service -n 50 --no-pager
 ```
 
 ---
 
 ## Tailscale / Networking
 
-### Container tidak bisa connect ke Tailscale IP
-
-**Gejala:** Timeout saat container connect ke `100.121.180.82:6432`.
-
-**Diagnosis:**
+Topologi dan detail: `docs/tailscale-networking.md`.
 
 ```bash
-# Cek route service dari host
-systemctl status tailscale-routes.service
-
-# Cek route di host
-ip route show table main | grep 100.64
-
-# Cek koneksi dari host
-ping 100.121.180.82
-
-# Test dari container (dengan --network host)
-docker run --rm --network host alpine ping -c 3 100.121.180.82
+tailscale status
+ping -c 3 100.114.80.3     # imrnes
+tailscale netcheck
 ```
 
-**Solusi:**
+Firewall mengizinkan seluruh `100.64.0.0/10`. Jika koneksi lambat/timeout,
+cek `tailscale ping <peer>` — bila lewat DERP, lihat
+`tailscale-restun.service` (restart magicsock path).
+
+---
+
+## Database & Redis
+
+- PostgreSQL 18: `pg-internal.service`, listen `127.0.0.1:5432` dan
+  `100.79.111.61:5432`.
+- Redis 8: `redis-internal.service`, listen `127.0.0.1:6380`.
 
 ```bash
-# Restart route service
-sudo systemctl restart tailscale-routes.service
-
-# Atau tambah route manual
-sudo ip rule add from all lookup main priority 10000
-sudo ip route add 100.64.0.0/10 dev tailscale0 table main
+systemctl status pg-internal redis-internal --no-pager
+sudo -u postgres psql -c 'SELECT count(*) FROM pg_stat_activity;'
+redis-cli -p 6380 ping
+ss -ltnp | grep -E ':5432|:6380'
 ```
 
-### Database connection refused
+### Koneksi ditolak
 
-**Gejala:** Service tidak bisa konek ke PostgreSQL.
+Pastikan service listen dan firewall tidak memblok (Tailscale diizinkan).
+Cek log `journalctl -u pg-internal -n 50`.
 
-**Diagnosis:**
+---
+
+## Prometheus / Observability
+
+- Prometheus: `127.0.0.1:9090`, config `/etc/prometheus/prometheus.yml`.
+- `file_sd` dibaca dari `/var/lib/prometheus/targets.yml` (bukan `/etc`).
+- node-exporter `:9100`, OTel collector `:4317`/`:4318`, Rusttel `:8000`.
 
 ```bash
-# Cek apakah DB listen di Tailscale (dari imrnes)
-ss -tlnp | grep 6432
-
-# Cek dari orangevps
-nc -zv 100.121.180.82 6432
-
-# Cek firewall di imrnes
-sudo ufw status
-sudo iptables -L -n | grep 6432
+curl -s http://127.0.0.1:9090/api/v1/targets | jq '.data.activeTargets[] | {job:.labels.job, instance:.labels.instance, health}'
+systemctl status prometheus node-exporter otel rusttel --no-pager
 ```
 
-**Solusi:**
+Targets yang dikelola repo: `infra/prometheus/targets.yml` → sync ke
+`/var/lib/prometheus/targets.yml` → reload Prometheus.
+
+---
+
+## Hindsight
+
+- `hindsight.service` (`:8890`) — API
+- `hindsight-ui.service` (`:9999`) — dashboard
+- `hindsight-gate.service` (`:8891`) — password gate (`forward_auth`)
+
+Caddy meneruskan `/login` dan `/logout` ke gate, path lain lewat `forward_auth`,
+`/v1/*` ke API, sisanya ke dashboard. Redirect loop biasanya karena matcher
+`/login` hilang dari blok Caddy.
 
 ```bash
-# Di imrnes: pastikan PostgreSQL bind ke Tailscale interface
-# Di postgresql.conf:
-listen_addresses = 'localhost,100.121.180.82'
-
-# Di pg_hba.conf:
-host    hub     asephs      100.0.0.0/8     md5
-
-# Restart PostgreSQL
-sudo systemctl restart postgresql
-```
-
-### Redis connection refused dari container
-
-**Gejala:** Service tidak bisa connect ke `redis://redis:6379`.
-
-**Diagnosis:**
-
-```bash
-# Cek apakah container Redis running
-docker ps -a | grep redis
-
-# Cek apakah container target join network yang sama
-docker inspect <container> | grep -A5 Networks
-
-# Cek DNS resolve dari container
-docker exec <container> getent hosts redis
-```
-
-**Solusi:**
-
-```bash
-# Pastikan Redis ada di network app-shared-net
-docker network inspect app-shared-net | grep redis
-
-# Jika tidak, attach
-docker network connect app-shared-net redis
+systemctl status hindsight hindsight-ui hindsight-gate --no-pager
+journalctl -u hindsight-gate -n 50 --no-pager
 ```
 
 ---
 
-## Docker / Container
+## Disk & /tmp
 
-### Container restart loop
-
-**Diagnosis:**
-
-```bash
-docker logs <container> --tail 50
-docker inspect <container> | jq '.[].State'
-```
-
-**Penyebab umum:**
-- Health check gagal
-- Dependency service belum siap
-- Environment variable tidak diset
-
-### Image pull gagal dari GHCR
-
-**Gejala:** `docker pull` gagal di VPS.
-
-**Diagnosis:**
+`/tmp` adalah tmpfs (~7.8G RAM). Jika penuh, deploy yang staging di `/tmp` bisa
+gagal dengan "No space left on device".
 
 ```bash
-# Cek login
-cat ~/.docker/config.json | grep ghcr
-
-# Cek visibility package
-# Buka https://github.com/orgs/asepharyana/packages
+df -h /tmp /
+du -sh /tmp/* 2>/dev/null | sort -h | tail -20
+systemctl start tmp-reaper.service
 ```
 
-**Solusi:**
-
-```bash
-# Re-login
-echo $GITHUB_TOKEN | docker login ghcr.io -u asepharyana --password-stdin
-
-# Pastikan package visibility public atau di-share ke org
-```
-
-### Disk penuh
-
-**Gejala:** Container crash, write error.
-
-**Diagnosis:**
-
-```bash
-df -h
-docker system df
-du -sh /var/lib/docker/
-```
-
-**Solusi:**
-
-```bash
-# Bersihkan container/image/volume yang tidak dipakai
-docker system prune -a -f
-
-# Hapus image lama
-docker image prune -a -f
-
-# Lihat volume terbesar
-docker system df -v | grep -E "(nats_data|redis_data)"
-```
-
----
-
-## Database
-
-### Koneksi PostgreSQL lambat
-
-**Gejala:** Query time high, connection timeout.
-
-**Diagnosis:**
-
-```bash
-# Dari container, test latency
-docker exec scraper-api ping -c 5 100.121.180.82
-
-# Cek koneksi aktif
-docker exec scraper-api psql $DATABASE_URL -c "SELECT count(*) FROM pg_stat_activity;"
-```
-
-**Solusi:**
-- Cek Tailscale latency
-- Adjust connection pool size
-- Cek resource PostgreSQL di `imrnes`
-
-### Migration gagal
-
-**Gejala:** Service error setelah image update.
-
-**Diagnosis:**
-
-```bash
-# Cek log service
-docker logs scraper-api --tail 100 | grep -i migration
-```
-
-**Solusi:**
-- Migration ada di submodule `apps/scraper`, bukan di hub
-- Pastikan schema sesuai dengan versi code
-- Rollback image jika migration tidak backward-compatible
-
----
-
-## Submodule
-
-### HEAD detached di submodule
-
-**Gejala:** `git status` di `apps/scraper` menunjukkan "HEAD detached".
-
-**Penyebab:** Normal. Submodule selalu dalam keadaan detached HEAD karena mengacu pada commit spesifik.
-
-**Solusi:** Jangan commit perubahan dari dalam submodule. Selalu bekerja di repo asli.
-
-### Submodule tidak ter-update setelah pull
-
-```bash
-git submodule update --init --recursive
-```
-
-### Konflik submodule saat rebase/merge
-
-```bash
-# Resolve dengan memilih versi yang benar
-git add apps/scraper
-git rebase --continue
-```
+Jika `/tmp` penuh mendesak, `tmp-reaper.sh --apply` atau hapus manual entry yang
+jelas milik sesi lama (jangan hapus socket postgres/systemd-private).

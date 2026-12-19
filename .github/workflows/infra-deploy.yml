@@ -72,19 +72,22 @@ jobs:
           ssh "$VPS_USER@$VPS_HOST" "sudo cp /tmp/Caddyfile.new /etc/caddy/Caddyfile && sudo rm -f /tmp/Caddyfile.new"
           echo "✅ Caddyfile synced"
 
-      - name: Sync systemd drop-ins to VPS
+      - name: Sync systemd units and drop-ins to VPS
         run: |
           set -e
           if [ -d infra/systemd ]; then
-            for f in infra/systemd/*; do
-              [ -f "$f" ] || continue
-              base=$(basename "$f")
-              echo "  syncing $base"
-              scp -q "$f" "$VPS_USER@$VPS_HOST":/tmp/"$base"
-              ssh "$VPS_USER@$VPS_HOST" "sudo mkdir -p /etc/systemd/system && sudo cp /tmp/$base /etc/systemd/system/$base && sudo rm -f /tmp/$base"
-            done
+            # Preserve the path relative to infra/systemd/ so a drop-in such as
+            # scraper.service.d/otel.conf lands in the directory systemd reads,
+            # not as a top-level /etc/systemd/system/scraper-otel.conf (ignored).
+            while IFS= read -r -d '' f; do
+              rel=${f#infra/systemd/}
+              tmp="infra-sync-${rel//\//_}"
+              echo "  syncing $rel"
+              scp -q "$f" "$VPS_USER@$VPS_HOST":/tmp/"$tmp"
+              ssh "$VPS_USER@$VPS_HOST" "sudo mkdir -p \"/etc/systemd/system/$(dirname "$rel")\" && sudo install -m 0644 /tmp/$tmp \"/etc/systemd/system/$rel\" && sudo rm -f /tmp/$tmp"
+            done < <(find infra/systemd -type f -print0)
             ssh "$VPS_USER@$VPS_HOST" "sudo systemctl daemon-reload"
-            echo "✅ systemd drop-ins synced"
+            echo "✅ systemd units synced"
           else
             echo "no infra/systemd/ files"
           fi
@@ -166,13 +169,14 @@ jobs:
           set -e
           # host:path — probe the path that actually exists instead of "/".
           # Scraper deliberately has no root route (404 by design) so "/" is a
-          # false failure; tools/ and ai. are gone from the stack entirely.
+          # false failure; removed stacks (wiki, mcp, hamc, dev, dashboard) are
+          # not probed at all.
           routes=(
             "hub.asepharyana.my.id:/"
-            "wiki.asepharyana.my.id:/"
-            "wiki.asepharyana.my.id:/health"
             "scraper.asepharyana.my.id:/health"
             "upload.asepharyana.my.id:/"
+            "otel.asepharyana.my.id:/"
+            "dcbot.asepharyana.my.id:/"
             # gmw/imphnen share one block and the SPA is served by the app itself.
             # The SPA paths are the ones that break when the catch-all points at a
             # port the Rust rewrite retired, and /api/health alone does not catch
