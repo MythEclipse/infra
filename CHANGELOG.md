@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Rusttel is routed at `otel.asepharyana.my.id`.** Caddy proxies the host to `:8000` for the Rusttel dashboard and OTLP/HTTP ingest.
 - **A password-gated Hindsight reverse proxy** at `hindsight.asepharyana.my.id`, serving the control-plane dashboard at `/` with the API kept on `/v1`.
 - **An hourly `/tmp` reaper** with a denylist-first design, so a sweep cannot take out a path a service is still holding open.
 - **The Dependabot auto-merge workflow**, plus `.github/dependabot.yml` synced from the ops template.
