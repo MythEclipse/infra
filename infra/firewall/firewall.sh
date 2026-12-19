@@ -1,7 +1,7 @@
 #!/bin/bash
 # ============================================================
 # firewall.sh — deny-by-default firewall untuk orangevps
-# Public: 22 (SSH), 80/443 (Caddy), 4013 (hermes dashboard)
+# Public: 22 (SSH), 80/443 (Caddy)
 #         25565 (Minecraft) — WHITELIST TCPShield proxy only
 # Tailscale CGNAT 100.64/10: semua port (imrnes & node lain)
 # Localhost: semua
@@ -51,8 +51,6 @@ iptables -A INPUT -s 100.64.0.0/10 -j ACCEPT
 iptables -A INPUT -p tcp --dport 22 -j ACCEPT
 iptables -A INPUT -p tcp --dport 80 -j ACCEPT
 iptables -A INPUT -p tcp --dport 443 -j ACCEPT
-# Public: hermes dashboard (auth-protected)
-iptables -A INPUT -p tcp --dport 4013 -j ACCEPT
 # Public: Minecraft (FTB sky) — hanya dari proxy TCPShield
 for cidr in "${TCPSHIELD_V4[@]}" "${TCPSHIELD_V4_CF[@]}"; do
   iptables -A INPUT -s "$cidr" -p tcp --dport 25565 -j ACCEPT
@@ -89,7 +87,6 @@ ip6tables -A INPUT -s fd7a:115c::/48 -j ACCEPT
 ip6tables -A INPUT -p tcp --dport 22 -j ACCEPT
 ip6tables -A INPUT -p tcp --dport 80 -j ACCEPT
 ip6tables -A INPUT -p tcp --dport 443 -j ACCEPT
-ip6tables -A INPUT -p tcp --dport 4013 -j ACCEPT
 # Minecraft 25565: TCPShield IPv4 only — tidak ada range IPv6 publik
 ip6tables -A INPUT -p icmpv6 -j ACCEPT
 ip6tables -A INPUT -m limit --limit 5/min --limit-burst 10 -j LOG --log-prefix "FW6-DROP " --log-level 4

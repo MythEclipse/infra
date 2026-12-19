@@ -1,28 +1,30 @@
 # Menambahkan Service Baru / Subdomain
 
-Panduan untuk menambahkan service baru di ekosistem `asepharyana/infra` (2026-08-28+, pasca monorepo).
+Panduan menambahkan service baru di ekosistem `MythEclipse/infra` (orangevps).
 
 ## Prinsip
 
-- **Aplikasi hidup di repo sendiri** (`hub`, `scraper`, `llm-api`) dengan
-  `flake.nix` + `.github/workflows/deploy.yml` mandiri. Repo infra TIDAK berisi kode app.
-- Repo infra (`asepharyana/infra`) hanya mengatur **reverse proxy & config VPS**.
+- **Aplikasi hidup di repo sendiri** (`hub`, `GMW`, `scraper`, `Rusttel`, ...)
+  dengan workflow deploy mandiri. Repo infra TIDAK berisi kode app.
+- Repo infra (`MythEclipse/infra`) hanya mengatur **reverse proxy & config VPS**:
+  Caddy, firewall/sysctl, systemd units/drop-ins, host scripts, Prometheus targets.
 
 ## Langkah
 
-1. **Buat repo aplikasi** (contoh pola: `asepharyana/scraper`).
-2. **Tambahkan `flake.nix`** di repo app — derivasi Nix (lihat template di repo app yang ada:
-   Next.js/bun atau Rust/cargo). Nama paket = nama unit systemd.
-3. **Tambahkan `.github/workflows/deploy.yml`** (pola `nix build .#<pkg>` → `nix copy ssh://`
-   → `nix-env --profile /nix/var/nix/profiles/<pkg> --set` → `systemctl restart <pkg>`).
+1. **Buat repo aplikasi** (contoh pola: `MythEclipse/scraper`).
+2. **Siapkan build + deploy** di repo app (GitHub Actions → SSH ke orangevps →
+   pasang binary/bundle ke `/opt/<app>/current` → `systemctl restart <app>`).
    Secrets yang dibutuhkan: `SSH_PRIVATE_KEY`, `VPS_HOST`, `VPS_USER`.
-4. **Di VPS**: buat user systemd + unit (mis. `/etc/systemd/system/<app>.service`,
-   `ExecStart=/usr/local/bin/bws-exec <app> /nix/var/nix/profiles/<app>/bin/<app>`),
-   pastikan app jalan di port lokal.
-5. **Tambah site block** di `infra/caddy/Caddyfile.prod` (pola `import proxy <port>`),
-   push ke `main` → CI `caddy-deploy.yml` sync + reload + verifikasi rute.
-6. **(Opsional)** Tambah unit ke `MONITORED_UNITS` di hub dashboard
-   (repo `asepharyana/hub`, `src/app/api/dashboard/route.ts`).
+3. **Di VPS**: buat unit systemd `/etc/systemd/system/<app>.service`, jalankan
+   lewat `ExecStart=/usr/local/bin/bws-exec <app> <path-binary>` (secrets dari
+   Bitwarden), pastikan app listen di `127.0.0.1:<port>`.
+4. **Tambah site block** di `infra/caddy/Caddyfile.prod` (pola `import proxy <port>`).
+5. **Tambah test rute** di `infra/tests/caddyfile-routing-test.sh` (blok host
+   harus ada; host yang sudah pensiun harus tidak ada).
+6. **(Opsional)** Tambah rute verifikasi di `.github/workflows/infra-deploy.yml`
+   bagian `Verify routes`.
+7. Buka PR ke `main`; setelah merge, CI `infra-deploy.yml` sync Caddyfile ke
+   VPS, reload Caddy, dan verifikasi rute.
 
 ## Contoh site block Caddy
 
@@ -40,3 +42,7 @@ curl -s -o /dev/null -w '%{http_code}\n' https://nama-app.asepharyana.my.id/
 
 # Dari VPS
 systemctl status <app>
+```
+
+Jangan menambah site block untuk service yang belum jalan di VPS: upstream mati
+mengembalikan 502 dan menggagalkan langkah `Verify routes` di CI.

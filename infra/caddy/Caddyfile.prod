@@ -1,7 +1,7 @@
 # ── Caddyfile PRODUKSI v2 — TUNED (auto-TLS Let's Encrypt) ──
 # Tuning: HTTP/3 default, keep-alive upstream, zstd+gzip, timeouts, buffer, TLS 1.3
 # NOTE: file ini adalah source of truth untuk /etc/caddy/Caddyfile di orangevps.
-#       Changes di-deploy otomatis via .github/workflows/caddy-deploy.yml
+#       Changes di-deploy otomatis via .github/workflows/infra-deploy.yml
 #       (push ke main → ssh → cp → systemctl reload caddy).
 
 {
@@ -41,10 +41,6 @@
 
 asepharyana.my.id, www.asepharyana.my.id, asepharyana.web.id, www.asepharyana.web.id, hub.asepharyana.my.id {
 	import proxy 4003
-}
-
-dashboard.asepharyana.my.id {
-	import proxy 4013
 }
 
 # GMW dashboard. Caddy replaced nginx here: it was one more process doing
@@ -225,95 +221,6 @@ upload.asepharyana.my.id, upload.asepharyana.web.id {
 		}
 		flush_interval -1
 	}
-}
-
-wiki.asepharyana.my.id {
-	import proxy 4016
-
-	# NOTE: there is deliberately NO `handle /dashboard` here.
-	#
-	# It proxied /dashboard to the API on :4020, which served a self-contained
-	# HTML page naming the product, the protocol and BullMQ — the only branded
-	# surface left on a site that presents itself as a plain wiki, and invisible
-	# to every guard over apps/web/src because it lived in apps/api/src.
-	#
-	# That page is deleted (apps/api/src/no-service-html.test.ts keeps it gone)
-	# and /dashboard is now a WIKI page: the SPA's own "Site overview" route
-	# (apps/web/src/routes.tsx) — pages, sections, tags, recent edits and the
-	# queue strip. Falling through to `import proxy 4016` is what serves it, so
-	# re-adding a handle here would shadow the SPA and bring the branded page
-	# back as a 200.
-	#
-	# Phase 7: Prometheus metrics (public, safe to scrape).
-	handle /metrics {
-		reverse_proxy 127.0.0.1:4020
-	}
-	# Phase 4: tRPC API (search, revisions, job status, restore). Routed to the
-	# API app on :4020 so /trpc/* is reachable on the domain, not swallowed by web.
-	# Forward the full /trpc path (no prefix strip) to match app.all("/trpc/*").
-	handle /trpc/* {
-		reverse_proxy 127.0.0.1:4020
-	}
-	# Phase 3 git-sync webhook: GitHub POSTs push events here -> BullMQ reindex.
-	# Forward the full /hooks path (no prefix strip) to match the API's /hooks/reindex route.
-	handle /hooks/* {
-		reverse_proxy 127.0.0.1:4020
-	}
-	handle /health {
-		reverse_proxy 127.0.0.1:4020
-	}
-	# better-auth. The SPA calls /api/auth/* (AUTH_BASE_PATH in
-	# apps/web/src/lib/auth-config.ts) and the API mounts app.all("/api/auth/*"),
-	# but this handle was missing: the request fell through to `import proxy 4016`
-	# and the SPA catch-all answered with index.html.
-	#
-	# It failed as a 200, not an error. The SPA parsed HTML as a failed sign-in, so
-	# a correct password reported "wrong password" with nothing in any log
-	# pointing at routing. Forward the full path unstripped, as /trpc/* below does.
-	handle /api/auth/* {
-		reverse_proxy 127.0.0.1:4020
-	}
-}
-mcpedia.asepharyana.my.id {
-	import proxy 4016
-
-	# Alias mcpedia -> wiki (same app): trpc/hooks/health routes. No /dashboard
-	# handle, for the reason documented on the wiki block above — the SPA owns
-	# that URL now.
-	handle /metrics {
-		reverse_proxy 127.0.0.1:4020
-	}
-	handle /trpc/* {
-		reverse_proxy 127.0.0.1:4020
-	}
-	handle /hooks/* {
-		reverse_proxy 127.0.0.1:4020
-	}
-	handle /health {
-		reverse_proxy 127.0.0.1:4020
-	}
-	# better-auth. The SPA calls /api/auth/* (AUTH_BASE_PATH in
-	# apps/web/src/lib/auth-config.ts) and the API mounts app.all("/api/auth/*"),
-	# but this handle was missing: the request fell through to `import proxy 4016`
-	# and the SPA catch-all answered with index.html.
-	#
-	# It failed as a 200, not an error. The SPA parsed HTML as a failed sign-in, so
-	# a correct password reported "wrong password" with nothing in any log
-	# pointing at routing. Forward the full path unstripped, as /trpc/* below does.
-	handle /api/auth/* {
-		reverse_proxy 127.0.0.1:4020
-	}
-}
-
-mcp.asepharyana.my.id {
-	import proxy 4021
-}
-hamc.asepharyana.my.id {
-	import proxy 4024
-}
-
-dev.asepharyana.my.id {
-	import proxy 3000
 }
 
 # dcbot — Booster Role landing page + server dashboard (repo asepharyana/Booster-role).

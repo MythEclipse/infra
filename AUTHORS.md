@@ -1,3 +1,3 @@
 # Authors
 
-- Asep Haryana Saputra (@asepharyana) - Project maintainer
+- Asep Haryana Saputra (@MythEclipse) - Project maintainer

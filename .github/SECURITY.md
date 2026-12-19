@@ -2,16 +2,12 @@
 
 ## Supported Versions
 
-Only the latest stable release of this project receives security updates. Older versions are not supported.
-
-| Version  | Supported          |
-| -------- | ------------------ |
-| latest   | :white_check_mark: |
-| < latest | :x:                |
+Only the latest state of `main` receives security updates. Older commits are not supported.
 
 ## Reporting a Vulnerability
 
-If you discover a security vulnerability, please report it via [GitHub Security Advisories](https://github.com/asepharyana/asepharyana-hub/security/advisories).
+If you discover a security vulnerability, please report it via
+[GitHub Security Advisories](https://github.com/MythEclipse/infra/security/advisories).
 
 Do **not** report security vulnerabilities via public GitHub issues.
 
@@ -19,7 +15,7 @@ Please include the following information in your report:
 
 - A description of the vulnerability and the potential impact
 - Steps to reproduce the issue
-- The version(s) affected
+- The affected configuration (file, host, service)
 - Any possible mitigations you have identified
 
 ## Disclosure Policy
