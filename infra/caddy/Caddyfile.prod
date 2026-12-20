@@ -228,11 +228,6 @@ upload.asepharyana.my.id, upload.asepharyana.web.id {
 # assets and /api/* all come from the one process on :4025 (dcbot-web, systemd).
 #   :4025 dcbot-web (systemd) — pages + /api/*
 #
-# The @legacy_spa handle is transitional: until the first Rust release is live the
-# old Vite SPA still sits at /opt/booster-role/current/apps/web/dist and is served
-# statically as before. When the Rust release swaps `current` that directory is
-# gone, the matcher turns false and every path falls through to the app — so the
-# cutover needs no Caddy edit and has no 404 window. Remove it after the cutover.
 dcbot.asepharyana.my.id {
 	encode zstd gzip
 	header {
@@ -262,13 +257,6 @@ dcbot.asepharyana.my.id {
 				write_timeout 60s
 			}
 		}
-	}
-
-	root * /opt/booster-role/current/apps/web/dist
-	@legacy_spa file index.html
-	handle @legacy_spa {
-		try_files {path} /index.html
-		file_server
 	}
 
 	# Everything else is the app itself: /, /dashboard, /apps/*/privacy|terms,
