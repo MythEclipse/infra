@@ -135,6 +135,29 @@ else
 	no "the gmw Reverb handler does not proxy :8080 — realtime refreshes never fire"
 fi
 
+# --- dcbot: the Rust app owns every surface, pages included ------------------
+# The rewrite replaced the static Vite SPA + Hono API split. The app serves the
+# pages, assets and /api/* on :4025; a block that still serves static pages from
+# apps/web/dist after the swap answers 404 for every page while /api/* stays 200.
+dcbot_block="$(block 'dcbot.asepharyana.my.id')"
+if printf '%s' "$dcbot_block" | grep -qE '@assets path .*/build/assets/\*'; then
+	ok "the dcbot asset matcher covers /build/assets/*"
+else
+	no "the dcbot asset matcher misses /build/assets/* — the shell loads with no JS"
+fi
+
+if printf '%s' "$dcbot_block" | awk '/handle @assets/{h=1} h&&/reverse_proxy/{print; exit}' | grep -q '127\.0\.0\.1:4025'; then
+	ok "the dcbot asset handler proxies :4025"
+else
+	no "the dcbot asset handler does not proxy :4025"
+fi
+
+if printf '%s' "$dcbot_block" | awk '/^[[:space:]]*handle \{/{h=1} h&&/reverse_proxy[[:space:]]+127\.0\.0\.1:4025/{f=1} END{exit !f}'; then
+	ok "the dcbot page fall-through reaches :4025"
+else
+	no "the dcbot page fall-through does not reach :4025 — every page 404s or 502s"
+fi
+
 # --- hindsight: gate routes stay exempt, API stays on /v1 --------------------
 hindsight_block="$(block 'hindsight.asepharyana.my.id')"
 if printf '%s' "$hindsight_block" | grep -qE 'forward_auth @protected 127\.0\.0\.1:8891'; then
