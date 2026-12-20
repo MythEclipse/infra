@@ -223,12 +223,16 @@ upload.asepharyana.my.id, upload.asepharyana.web.id {
 	}
 }
 
-# dcbot — Booster Role landing page + server dashboard (repo asepharyana/Booster-role).
-# Split on purpose: the SPA is static (built into the deploy tree, so it swaps and
-# rolls back with the code) while only /api/* reaches the Hono service.
-#   :4025 dcbot-web (systemd) — Hono API
-# try_files is what keeps client-side routes (/dashboard, /privacy, /terms,
-# /support) working on a hard refresh; without it Caddy answers 404 for them.
+# dcbot — Booster Role landing page + server dashboard (MythEclipse/MythEclipse-Bot-Collections).
+# The Rust app (Laravel for Rust + Inertia) owns every surface: pages, hashed
+# assets and /api/* all come from the one process on :4025 (dcbot-web, systemd).
+#   :4025 dcbot-web (systemd) — pages + /api/*
+#
+# The @legacy_spa handle is transitional: until the first Rust release is live the
+# old Vite SPA still sits at /opt/booster-role/current/apps/web/dist and is served
+# statically as before. When the Rust release swaps `current` that directory is
+# gone, the matcher turns false and every path falls through to the app — so the
+# cutover needs no Caddy edit and has no 404 window. Remove it after the cutover.
 dcbot.asepharyana.my.id {
 	encode zstd gzip
 	header {
@@ -237,11 +241,14 @@ dcbot.asepharyana.my.id {
 		X-Frame-Options "SAMEORIGIN"
 		Referrer-Policy "strict-origin-when-cross-origin"
 	}
-	root * /opt/booster-role/current/apps/web/dist
 
-	# vite fingerprints asset filenames, so they can be cached forever.
-	@assets path /assets/*
-	header @assets Cache-Control "public, max-age=31536000, immutable"
+	# Hashed Vite assets are immutable for a year. The Rust app serves them itself
+	# under /build/assets/* (the path its own HTML references).
+	@assets path /build/assets/*
+	handle @assets {
+		header Cache-Control "public, max-age=31536000, immutable"
+		reverse_proxy 127.0.0.1:4025
+	}
 
 	handle /api/* {
 		reverse_proxy 127.0.0.1:4025 {
@@ -257,9 +264,27 @@ dcbot.asepharyana.my.id {
 		}
 	}
 
-	handle {
+	root * /opt/booster-role/current/apps/web/dist
+	@legacy_spa file index.html
+	handle @legacy_spa {
 		try_files {path} /index.html
 		file_server
+	}
+
+	# Everything else is the app itself: /, /dashboard, /apps/*/privacy|terms,
+	# /support|/privacy|/terms redirects and the 404 page.
+	handle {
+		reverse_proxy 127.0.0.1:4025 {
+			transport http {
+				keepalive 120s
+				keepalive_interval 30s
+				max_conns_per_host 100
+				dial_timeout 3s
+				response_header_timeout 30s
+				read_timeout 60s
+				write_timeout 60s
+			}
+		}
 	}
 }
 

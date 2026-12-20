@@ -177,6 +177,11 @@ jobs:
             "upload.asepharyana.my.id:/"
             "otel.asepharyana.my.id:/"
             "dcbot.asepharyana.my.id:/"
+            # The pages are served by the app, not a static root: /api/health alone
+            # stayed 200 while /dashboard and the legal pages were 404 after the
+            # Rust cutover.
+            "dcbot.asepharyana.my.id:/dashboard"
+            "dcbot.asepharyana.my.id:/apps/booster-role/privacy"
             # gmw/imphnen share one block and the SPA is served by the app itself.
             # The SPA paths are the ones that break when the catch-all points at a
             # port the Rust rewrite retired, and /api/health alone does not catch
