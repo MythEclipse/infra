@@ -168,7 +168,9 @@ otel.asepharyana.my.id {
 	import proxy 8000
 }
 
-9router.asepharyana.my.id {
+9router.asepharyana.my.id, ai.asepharyana.my.id {
+	# ai.asepharyana.my.id is kept as a legacy alias so existing clients
+	# pointing at the old hostname keep working.
 	# LLM streaming: 9router combo models punya TTFT sampe 30-40s (deepseek,
 	# fallback chain). Default (proxy) response_header_timeout 30s / read 60s
 	# bikin false-positive 504 walau 9router masih ngolah. Longgarkan khusus
