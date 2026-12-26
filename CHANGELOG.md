@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`relay.asepharyana.my.id` gets a Caddy-managed certificate and public port `18443`.** Caddy holds only a static responder so it can issue and renew the Let's Encrypt cert; the Rust `fastvpnrelay` serves the HTTPS CONNECT proxy directly on `:18443` (reverse_proxy cannot tunnel CONNECT) and hot-reloads the cert/key from Caddy's ACME storage. `infra/firewall/firewall.sh` accepts inbound tcp/18443 alongside SSH and HTTP(S).
 - **Rusttel is routed at `otel.asepharyana.my.id`.** Caddy proxies the host to `:8000` for the Rusttel dashboard and OTLP/HTTP ingest.
 - **A password-gated Hindsight reverse proxy** at `hindsight.asepharyana.my.id`, serving the control-plane dashboard at `/` with the API kept on `/v1`.
 - **An hourly `/tmp` reaper** with a denylist-first design, so a sweep cannot take out a path a service is still holding open.
