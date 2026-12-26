@@ -194,6 +194,14 @@ pr-agent.asepharyana.my.id {
 	import proxy 4023
 }
 
+# fastvpnrelay: Caddy only manages the Let's Encrypt certificate for this host.
+# The public HTTPS proxy itself is served directly by the Rust relay on :18443
+# because reverse_proxy cannot tunnel HTTP CONNECT; the relay reads cert/key
+# from Caddy's ACME storage and hot-reloads on renewal.
+relay.asepharyana.my.id {
+	respond "fastvpnrelay" 200
+}
+
 zeavisedu.asepharyana.my.id {
 	import proxy 4011
 }

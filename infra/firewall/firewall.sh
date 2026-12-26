@@ -1,7 +1,7 @@
 #!/bin/bash
 # ============================================================
 # firewall.sh — deny-by-default firewall untuk orangevps
-# Public: 22 (SSH), 80/443 (Caddy)
+# Public: 22 (SSH), 80/443 (Caddy), 18443 (fastvpnrelay HTTPS proxy)
 #         25565 (Minecraft) — WHITELIST TCPShield proxy only
 # Tailscale CGNAT 100.64/10: semua port (imrnes & node lain)
 # Localhost: semua
@@ -47,10 +47,11 @@ iptables -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 # Tailscale overlay (100.64.0.0/10) — imrnes & peers
 iptables -A INPUT -s 100.64.0.0/10 -j ACCEPT
 
-# Public: SSH, HTTP(S)
+# Public: SSH, HTTP(S), fastvpnrelay HTTPS proxy (18443)
 iptables -A INPUT -p tcp --dport 22 -j ACCEPT
 iptables -A INPUT -p tcp --dport 80 -j ACCEPT
 iptables -A INPUT -p tcp --dport 443 -j ACCEPT
+iptables -A INPUT -p tcp --dport 18443 -j ACCEPT
 # Public: Minecraft (FTB sky) — hanya dari proxy TCPShield
 for cidr in "${TCPSHIELD_V4[@]}" "${TCPSHIELD_V4_CF[@]}"; do
   iptables -A INPUT -s "$cidr" -p tcp --dport 25565 -j ACCEPT
