@@ -18,7 +18,6 @@ kode aplikasi.
 | [`MythEclipse/TeleUploader`](https://github.com/MythEclipse/TeleUploader) | S3-compatible object store backed by Telegram | `upload.asepharyana.my.id` → 4000 |
 | [`MythEclipse/pr-agent-server`](https://github.com/MythEclipse/pr-agent-server) | GitHub App for automated PR review + auto-merge | `pr-agent.asepharyana.my.id` → 4023 |
 | [`MythEclipse/zeavis-edu`](https://github.com/MythEclipse/zeavis-edu) | ZeaVis Edu — corn-leaf disease detection app | `zeavisedu.` → 4011, `api-zeavisedu.` → 4006, `ml-zeavisedu.` → 4012 |
-| [`MythEclipse/Rusttel`](https://github.com/MythEclipse/Rusttel) | Self-hosted observability platform (metrics/logs/traces) | `otel.asepharyana.my.id` → 8000 |
 | [`MythEclipse/MythEclipse-Bot-Collections`](https://github.com/MythEclipse/MythEclipse-Bot-Collections) | Laravel for Rust Discord bot collection (Booster Role, ...) | `dcbot.asepharyana.my.id` → 4025 |
 | [`MythEclipse/9router`](https://github.com/MythEclipse/9router) | Self-hosted AI routing gateway | `9router.asepharyana.my.id` → 4014 (alias `ai.asepharyana.my.id`) |
 | Hindsight | Memory API + control-plane dashboard (gate `:8891`) | `hindsight.asepharyana.my.id` → 9999 / API `:8890` |

@@ -49,7 +49,8 @@ for host in \
 	'mcpedia.asepharyana.my.id' \
 	'mcp.asepharyana.my.id' \
 	'hamc.asepharyana.my.id' \
-	'dev.asepharyana.my.id'; do
+	'dev.asepharyana.my.id' \
+	'otel.asepharyana.my.id'; do
 	if [[ -n "$(block "$host")" ]]; then
 		no "$host still has a site block — its upstream was retired"
 	else
@@ -62,7 +63,6 @@ for host in \
 	'hub.asepharyana.my.id' \
 	'gmw.asepharyana.my.id' \
 	'scraper.asepharyana.my.id' \
-	'otel.asepharyana.my.id' \
 	'upload.asepharyana.my.id' \
 	'dcbot.asepharyana.my.id' \
 	'hindsight.asepharyana.my.id'; do
@@ -73,11 +73,11 @@ for host in \
 	fi
 done
 
-# --- Rusttel / otel goes to :8000 --------------------------------------------
-if block 'otel.asepharyana.my.id' | grep -qE '^[[:space:]]*import[[:space:]]+proxy[[:space:]]+8000'; then
-	ok "otel routes to Rusttel on :8000"
+# --- Retired Rusttel upstream :8000 must not be referenced --------------------
+if grep -qE '^[[:space:]]*import[[:space:]]+proxy[[:space:]]+8000' "$CADDYFILE"; then
+	no "Caddyfile still routes to retired Rusttel :8000"
 else
-	no "otel no longer routes to :8000"
+	ok "no route to retired Rusttel :8000"
 fi
 
 # --- gmw/imphnen: the Rust app owns every surface, including the SPA ---------

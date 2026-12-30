@@ -9,7 +9,7 @@ orangevps  (VPS)          Tailscale 100.79.111.61   public 45.127.35.244
   ├─ Caddy :80/:443
   ├─ PostgreSQL 18 (:5432 di 127.0.0.1 dan 100.79.111.61)
   ├─ Redis 8 (:6380 loopback)
-  ├─ service aplikasi native systemd (hub, gmw, scraper, rusttel, ...)
+  ├─ service aplikasi native systemd (hub, gmw, scraper, ...)
   └─ 9router-vpn-proxy (satu-satunya container Docker: gluetun)
 
 imrnes     (bare-metal)   Tailscale 100.114.80.3

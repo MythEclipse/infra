@@ -10,12 +10,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - **Retired stacks dropped from the repo to match what actually runs on orangevps.** Removed Caddy site blocks for dead upstreams (`dashboard` :4013, `wiki`/`mcpedia` :4016/:4020, `mcp` :4021, `hamc` :4024, `dev` :3000 — all answering 502), the dead `hermyhq` systemd units, the stale `Caddyfile.prod.bak-hindsight-pre` backup, the misplaced `99-ssh-optimization.conf` (an sshd snippet, not sysctl), the legacy ADR archive about Docker/submodules, and Prometheus targets for retired services (`gmw-discord-gateway` :4018, `mcpedia-api` :4020).
+- **Rusttel retired completely.** Deleted the `MythEclipse/Rusttel` repo and removed its orangevps deployment: `rusttel.service` + `rusttel-scheduler.service`, `/opt/rusttel`, `/var/lib/rusttel`, the `rusttel` user/group and PostgreSQL database/role, its 40 BWS secrets, and the `otel.asepharyana.my.id` → `:8000` Caddy route. Dropped the route from the deploy probe and routing tests, and removed Rusttel from the docs.
 - **Docs rewritten for the current stack.** `README.md`, `infra/README.md`, `CONTRIBUTING.md`, `docs/troubleshooting.md`, `docs/tailscale-networking.md`, `docs/add-new-app.md` now describe Caddy + native systemd + bws-exec + Tailscale as it runs today, instead of the old monorepo/Docker/Dapr/NATS/Traefik setup.
-- **CI route check no longer probes removed sites.** The `wiki` probe was what failed the last deploy run; the deploy workflow now probes only live routes (hub, scraper, upload, otel, dcbot, gmw/imphnen).
+- **CI route check no longer probes removed sites.** The `wiki` probe was what failed the last deploy run; the deploy workflow now probes only live routes (hub, scraper, upload, dcbot, gmw/imphnen).
 - **`scraper-otel.conf` is synced as a real drop-in.** Moved to `infra/systemd/scraper.service.d/otel.conf`; the workflow preserves the relative path instead of writing an ignored `/etc/systemd/system/scraper-otel.conf`.
 
 ### Fixed
 
+- **`Caddyfile.prod` synced with the live `relay.asepharyana.my.id` reverse_proxy** to `https://127.0.0.1:18443`, so the infra deploy no longer reverts the live relay route back to a static responder.
 - **The `gmw` and `imphnen` sites serve the SPA again.** The Rust rewrite retired the Node `serve.mjs` on `:4017`, but Caddy still sent the SPA fall-through and the asset handler there, so every page returned 502 while `/api/health` stayed 200 — which is why the deploy's own health probe reported success. Both now proxy `:4001`, and the asset matcher covers `/build/assets/*`, the path the Rust app's HTML actually references.
 - **The infra deploy's route check covers `gmw`/`imphnen`.** It probed only `/api/health`, so a dead SPA upstream shipped green. It now checks `/dashboard` and `/moderation` on both hosts.
 - **`caddyfile-routing-test.sh` covers the `gmw`/`imphnen` block**, and its block extractor handles a shared multi-host site address (`imphnen…, gmw… {`), which it previously could not parse at all.
@@ -23,7 +25,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **`relay.asepharyana.my.id` gets a Caddy-managed certificate and public port `18443`.** Caddy holds only a static responder so it can issue and renew the Let's Encrypt cert; the Rust `fastvpnrelay` serves the HTTPS CONNECT proxy directly on `:18443` (reverse_proxy cannot tunnel CONNECT) and hot-reloads the cert/key from Caddy's ACME storage. `infra/firewall/firewall.sh` accepts inbound tcp/18443 alongside SSH and HTTP(S).
-- **Rusttel is routed at `otel.asepharyana.my.id`.** Caddy proxies the host to `:8000` for the Rusttel dashboard and OTLP/HTTP ingest.
 - **A password-gated Hindsight reverse proxy** at `hindsight.asepharyana.my.id`, serving the control-plane dashboard at `/` with the API kept on `/v1`.
 - **An hourly `/tmp` reaper** with a denylist-first design, so a sweep cannot take out a path a service is still holding open.
 - **The Dependabot auto-merge workflow**, plus `.github/dependabot.yml` synced from the ops template.
