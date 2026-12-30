@@ -163,11 +163,6 @@ scraper.asepharyana.my.id, api.asepharyana.my.id, scraper.asepharyana.web.id, ap
 	import proxy 4091
 }
 
-# Rusttel observability — metrics/logs/traces dashboard + OTLP HTTP ingest.
-otel.asepharyana.my.id {
-	import proxy 8000
-}
-
 9router.asepharyana.my.id, ai.asepharyana.my.id {
 	# ai.asepharyana.my.id is kept as a legacy alias so existing clients
 	# pointing at the old hostname keep working.
@@ -199,7 +194,13 @@ pr-agent.asepharyana.my.id {
 # because reverse_proxy cannot tunnel HTTP CONNECT; the relay reads cert/key
 # from Caddy's ACME storage and hot-reloads on renewal.
 relay.asepharyana.my.id {
-	respond "fastvpnrelay" 200
+	reverse_proxy https://127.0.0.1:18443 {
+		header_up Host {host}
+		transport http {
+			tls_server_name relay.asepharyana.my.id
+			versions 1.1
+		}
+	}
 }
 
 zeavisedu.asepharyana.my.id {

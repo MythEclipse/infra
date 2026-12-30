@@ -114,7 +114,7 @@ Pastikan port 80/443 terbuka di firewall.
 Daftar unit yang dikelola repo ini: `gmw-watchdog.service` + `.timer`,
 `tmp-reaper.service` + `.timer`, drop-in `scraper.service.d/otel.conf`.
 Service aplikasi lain (`hub`, `gmw`, `gmw-reverb`, `scraper`, `teleuploader`,
-`pr-agent-server`, `rusttel`, `hindsight*`, `dcbot-web`, `zeavis-*`, `9router`)
+`pr-agent-server`, `hindsight*`, `dcbot-web`, `zeavis-*`, `9router`)
 dideploy dari repo masing-masing.
 
 ```bash
@@ -220,11 +220,11 @@ Cek log `journalctl -u pg-internal -n 50`.
 
 - Prometheus: `127.0.0.1:9090`, config `/etc/prometheus/prometheus.yml`.
 - `file_sd` dibaca dari `/var/lib/prometheus/targets.yml` (bukan `/etc`).
-- node-exporter `:9100`, OTel collector `:4317`/`:4318`, Rusttel `:8000`.
+- node-exporter `:9100`, OTel collector `:4317`/`:4318` (Rusttel `:8000` sudah dihapus).
 
 ```bash
 curl -s http://127.0.0.1:9090/api/v1/targets | jq '.data.activeTargets[] | {job:.labels.job, instance:.labels.instance, health}'
-systemctl status prometheus node-exporter otel rusttel --no-pager
+systemctl status prometheus node-exporter otel --no-pager
 ```
 
 Targets yang dikelola repo: `infra/prometheus/targets.yml` → sync ke

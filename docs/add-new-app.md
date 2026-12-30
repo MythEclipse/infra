@@ -4,7 +4,7 @@ Panduan menambahkan service baru di ekosistem `MythEclipse/infra` (orangevps).
 
 ## Prinsip
 
-- **Aplikasi hidup di repo sendiri** (`hub`, `GMW`, `scraper`, `Rusttel`, ...)
+- **Aplikasi hidup di repo sendiri** (`hub`, `GMW`, `scraper`, ...)
   dengan workflow deploy mandiri. Repo infra TIDAK berisi kode app.
 - Repo infra (`MythEclipse/infra`) hanya mengatur **reverse proxy & config VPS**:
   Caddy, firewall/sysctl, systemd units/drop-ins, host scripts, Prometheus targets.

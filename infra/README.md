@@ -40,6 +40,6 @@ Commit di branch → PR → merge → CI reload caddy → cek `curl -sI https://
 ## Deployment Model
 
 Repo `MythEclipse/infra` TIDAK build aplikasi. Aplikasi deploy dari repo masing-masing
-(`hub`, `GMW`, `scraper`, `TeleUploader`, `pr-agent-server`, `zeavis-edu`, `Rusttel`, ...)
+(`hub`, `GMW`, `scraper`, `TeleUploader`, `pr-agent-server`, `zeavis-edu`, ...)
 lewat workflow deploy masing-masing (build di GitHub Actions → SSH ke VPS → `systemctl restart`).
 Repo ini hanya mengelola config yang di-sync ke VPS lewat `infra-deploy.yml`.
