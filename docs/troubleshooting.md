@@ -2,8 +2,9 @@
 
 Kumpulan solusi untuk masalah umum di infrastruktur `MythEclipse/infra` (orangevps).
 Semua service produksi berjalan native via systemd; tidak ada Docker Compose,
-Traefik, Dapr, atau NATS di stack ini. Satu-satunya container Docker adalah
-`9router-vpn-proxy` (gluetun untuk 9Router), di luar jalur Caddy.
+Traefik, Dapr, atau NATS di stack ini. Container Docker `9router-vpn-proxy`
+(gluetun untuk 9Router) bersifat opsional/legacy di luar jalur Caddy (saat ini
+tidak berjalan).
 
 ## Daftar Isi
 
@@ -22,7 +23,8 @@ Traefik, Dapr, atau NATS di stack ini. Satu-satunya container Docker adalah
 ## Deployment (CI)
 
 Workflow: `.github/workflows/infra-deploy.yml` — trigger push ke `main` yang
-menyentuh `infra/**`, atau `workflow_dispatch`.
+menyentuh `infra/**` atau `.github/workflows/infra-deploy.yml`, atau
+`workflow_dispatch`.
 
 Langkah: validasi Caddyfile → test `infra/tests/*-test.sh` → sync Caddyfile →
 sync `infra/systemd/**` → sync `infra/scripts/*` → arm timer → sync Prometheus
@@ -105,7 +107,7 @@ sudo systemctl reload caddy
 ### TLS / sertifikat
 
 Caddy mengurus Let's Encrypt otomatis. Cek log `journalctl -u caddy | grep -i acme`.
-Pastikan port 80/443 terbuka di firewall.
+Pastikan port `80`/`443` terbuka di firewall (`18443` untuk `fastvpnrelay`).
 
 ---
 
@@ -114,8 +116,9 @@ Pastikan port 80/443 terbuka di firewall.
 Daftar unit yang dikelola repo ini: `gmw-watchdog.service` + `.timer`,
 `tmp-reaper.service` + `.timer`, drop-in `scraper.service.d/otel.conf`.
 Service aplikasi lain (`hub`, `gmw`, `gmw-reverb`, `scraper`, `teleuploader`,
-`pr-agent-server`, `hindsight*`, `dcbot-web`, `zeavis-*`, `9router`)
-dideploy dari repo masing-masing.
+`pr-agent-server` (satu unit terpadu), `fastvpnrelay`, `booster-role`,
+`dcbot-web`, `hindsight*`, `zeavis-*`, `9router`) dideploy dari repo
+masing-masing.
 
 ```bash
 systemctl list-units --type=service --state=running
@@ -159,6 +162,16 @@ app tersebut (prefix `<app>_`) dan menjalankannya dengan environment itu.
 Timer 5 menit; mengecek `gmw.service`, `gmw-reverb.service`, HTTP `:4001`,
 WebSocket `:8080`, status Discord gateway terautentikasi (`x-mutation-token`),
 dan antrean moderasi. Alert dikirim ke webhook Discord, satu pesan per fault.
+
+- **Deploy lock**: saat `/run/gmw-deploy.lock` ada dan umurnya < 600s
+  (`DEPLOY_LOCK_MAX_AGE_SEC`), run di-skip tanpa memanggil Bitwarden atau
+  mengubah state. Lock dibuat/dihapus otomatis oleh `GMW/scripts/deploy-direct.sh`.
+- **Restart grace**: fault liveness sementara (`activating`, `deactivating`,
+  `reloading`, `inactive`, `http:health`, `reverb:unreachable`) di-recheck hingga
+  `RESTART_GRACE_SEC=30` detik agar restart singkat tidak memicu alert palsu.
+  Saat unit `gmw` sedang non-active, probe `http:health` dilewati agar tidak
+  menduplikasi alert.
+- Log & state: `/var/log/gmw-watchdog.log` dan `/var/lib/gmw-watchdog/state`.
 
 ```bash
 systemctl status gmw-watchdog.timer
@@ -234,7 +247,7 @@ Targets yang dikelola repo: `infra/prometheus/targets.yml` → sync ke
 
 ## Hindsight
 
-- `hindsight.service` (`:8890`) — API
+- `hindsight.service` (`:8890`) — API (embedding self-hosted di `imrnes` `100.114.80.3`, PostgreSQL di `orangevps`)
 - `hindsight-ui.service` (`:9999`) — dashboard
 - `hindsight-gate.service` (`:8891`) — password gate (`forward_auth`)
 

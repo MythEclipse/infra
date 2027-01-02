@@ -22,21 +22,20 @@ Please delete options that are not relevant.
 
 ## How Has This Been Tested?
 
-Please describe the tests that you ran to verify your changes.
+Please describe the checks you ran to verify your changes.
 
-- [ ] Unit tests pass
-- [ ] Integration / E2E tests pass
-- [ ] Manual testing performed (describe below)
+- [ ] Offline host-script & routing tests pass (`for t in infra/tests/*-test.sh; do bash "$t"; done`)
+- [ ] Shell syntax check passes (`bash -n infra/scripts/*.sh infra/firewall/firewall.sh`)
+- [ ] Caddyfile validated (`caddy validate --config infra/caddy/Caddyfile.prod --adapter caddyfile`, if modified)
+- [ ] Manual verification performed on orangevps (describe below, if applicable)
 
 ## Checklist
 
-- [ ] My code follows the project's coding style and conventions
+- [ ] Changes follow repo conventions and scope rules (`CONTRIBUTING.md`)
 - [ ] I have performed a self-review of my own changes
-- [ ] I have added or updated tests to cover my changes (if applicable)
-- [ ] All new and existing tests pass locally
-- [ ] I have updated the documentation (if applicable)
-- [ ] My changes generate no new warnings, linter errors, or type errors
-- [ ] Any dependent changes have been merged and published
+- [ ] Updated `infra/tests/caddyfile-routing-test.sh` (and `Verify routes` in `infra-deploy.yml` if applicable) for route changes
+- [ ] Updated docs / `CHANGELOG.md` (if applicable)
+- [ ] No secrets, tokens, or dead upstreams committed
 
 ## Related Issues
 

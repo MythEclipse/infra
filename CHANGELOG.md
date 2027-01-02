@@ -32,6 +32,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **All markdown documentation aligned with live `orangevps` state.** Rewrote `CLAUDE.md` (replacing the obsolete Docker/Traefik/Dapr/NATS/Nix monorepo guide) and updated `README.md`, `infra/README.md`, `CONTRIBUTING.md`, `docs/*`, and `.github/*` templates to reflect Caddy 2.11.7, `fastvpnrelay` (`:18443`), Laravel-for-Rust `hub`, unified `pr-agent-server.service`, updated `gmw-watchdog` behavior, and the post-audit status in `docs/unified-rust-cicd-plan.md`.
 - **The `gmw-watchdog` now watches the two units the Rust build actually installs**, `gmw` and `gmw-reverb`, instead of the retired `gmw-backend`. It also probes the WebSocket server on `:8080`, and its systemd unit is ordered after `gmw.service` rather than a unit that no longer exists.
 - **The watchdog reads `/api/discord/status` with `x-mutation-token`.** The endpoint serves a liveness-only view to an unauthenticated caller, in which every diagnostic field (`loginError`, `lastError`, `lastPacketAgoMs`, `monitoredGuilds`) is absent — the checks parsed that shape as healthy. A report without `monitoredGuilds` is now treated as unobservable rather than fine.
 - **Caddy replaced nginx for the `gmw` and `imphnen` routes**, and now serves the `dcbot` landing page and dashboard.
@@ -40,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed (watchdog & secrets)
 
+- **`gmw-watchdog` ignores active deploy restarts and avoids duplicate health alerts.** Skips checks when `/run/gmw-deploy.lock` is fresh (< 600s) without calling Bitwarden or touching state, re-checks transient liveness faults (`activating`, `deactivating`, `reloading`, `inactive`, `http:health`, `reverb:unreachable`) for up to `RESTART_GRACE_SEC` (30s), and skips `http:health` when `gmw.service` is already non-active.
 - **The `gmw-watchdog` posts one message per failure and stays quiet while it persists.** A still-broken service no longer re-alerts every run; a fault open past `REMINDER_SEC` (6h) gets a single message labelled a reminder, one per window rather than one per run.
 - **The `gmw-watchdog` no longer records an undelivered alert as sent.** `send_content` discarded the HTTP status and always returned success, so one webhook failure (Discord 400, transport error, deleted webhook) silenced the fault permanently — every later run matched the state it had just written. It now propagates the status and writes state only on a delivered post.
 - **The `gmw-watchdog` no longer re-posts one open fault on every run.** The dedup fingerprint hashed the problem text, which carries a growing "after N min up", so a single open fault produced a new fingerprint almost every run. It now hashes a stable fault code: six consecutive runs against the live fault produced one post.

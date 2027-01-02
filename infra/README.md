@@ -20,7 +20,7 @@ Commit di branch → PR → merge → CI reload caddy → cek `curl -sI https://
 ## Firewall (`firewall/`)
 
 - `firewall.sh` — deny-by-default iptables:
-  - Public: 22 (SSH), 80/443 (Caddy), 25565 (Minecraft via TCPShield only)
+  - Public: 22 (SSH), 80/443 (Caddy), 18443 (fastvpnrelay HTTPS proxy), 25565 (Minecraft via TCPShield only)
   - Tailscale CGNAT `100.64.0.0/10`: semua port
   - Localhost: semua; sisanya DROP + logged.
 - `99-hardening.conf`, `99-caddy-network.conf`, `99-tailscale-network.conf` — sysctl drop-ins (`/etc/sysctl.d/`).
@@ -32,14 +32,14 @@ Commit di branch → PR → merge → CI reload caddy → cek `curl -sI https://
 ## systemd (`systemd/`) & scripts (`scripts/`)
 
 - `systemd/` — unit/drop-in yang dipasang ke `/etc/systemd/system/`:
-  - `gmw-watchdog.service` + `.timer` (5 menit)
-  - `tmp-reaper.service` + `.timer` (hourly)
+  - `gmw-watchdog.service` + `.timer` (5 menit; skip saat `/run/gmw-deploy.lock` aktif & grace re-check `RESTART_GRACE_SEC=30`)
+  - `tmp-reaper.service` + `.timer` (hourly; dijalankan dengan `--apply`)
   - `scraper.service.d/otel.conf` (drop-in OTEL untuk scraper)
 - `scripts/` — host scripts yang dipasang ke `/usr/local/bin` (`bws-env`, `bws-exec`, `gmw-watchdog.sh`, `tmp-reaper.sh`).
 
 ## Deployment Model
 
 Repo `MythEclipse/infra` TIDAK build aplikasi. Aplikasi deploy dari repo masing-masing
-(`hub`, `GMW`, `scraper`, `TeleUploader`, `pr-agent-server`, `zeavis-edu`, ...)
-lewat workflow deploy masing-masing (build di GitHub Actions → SSH ke VPS → `systemctl restart`).
+(`hub`, `GMW`, `scraper`, `TeleUploader`, `pr-agent-server`, `fastvpnrelay`, `MythEclipse-Bot-Collections`, `9router`, `zeavis-edu`, ...)
+lewat workflow deploy masing-masing (build di GitHub Actions → host-pull artifact / SSH ke VPS → `systemctl restart`).
 Repo ini hanya mengelola config yang di-sync ke VPS lewat `infra-deploy.yml`.

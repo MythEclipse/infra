@@ -12,10 +12,9 @@ A clear and concise description of what the bug is.
 
 ## Steps to Reproduce
 
-1. Go to '...'
-2. Click on '...'
-3. Scroll down to '...'
-4. See error
+1. Host / unit affected (e.g. `orangevps`, `caddy.service`, `gmw-watchdog.timer`)
+2. Command, request, or workflow run executed
+3. Observed output / error log
 
 ## Expected Behavior
 

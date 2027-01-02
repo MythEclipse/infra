@@ -18,6 +18,11 @@ each repository's live `Cargo.toml`, `package.json`, `.cargo/config.toml`, `.rel
 | `.github/workflows/deploy.yml` | push to default branch | musl release build → workflow artifact → SSH deploy (host pulls artifact from GitHub) |
 | `Dockerfile.release` | invoked by `release.yml` | single-stage `alpine:3.21`, `COPY ${TARGETARCH}/<bin>`, ca-certificates, non-root user, HEALTHCHECK, `<50MB` |
 
+> **Post-Audit Status (2027-01-02):** Changes landed since the original audit snapshot:
+> - **`Rusttel` retired & deleted** (`infra` PR #9) — active rollout scope is now **11 repositories**; `Rusttel` entries below remain as historical audit records.
+> - **`GMW`** migrated to musl host-pull `deploy.yml` (Node 24, `upload-artifact@v4`), serialized DB tests (`GMW` PR #64), and holds `/run/gmw-deploy.lock` during restarts (`scripts/deploy-direct.sh`) so `gmw-watchdog` skips deploys cleanly.
+> - **`pr-agent-server`** consolidated all systemd units into a single `pr-agent-server.service` (PR #83), with `ci/unified-cicd` migration in progress.
+
 ---
 
 ## 1. Audit Findings

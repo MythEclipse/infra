@@ -22,14 +22,15 @@ for t in infra/tests/*-test.sh; do bash "$t"; done
 
 1. Buat branch dari `main`: `fix/<topik>`, `chore/<topik>`, `docs/<topik>`.
 2. Edit config/docs.
-3. Jalankan semua test offline:
+3. Jalankan semua test offline dan syntax check:
    ```bash
    for t in infra/tests/*-test.sh; do bash "$t"; done
+   bash -n infra/scripts/*.sh infra/firewall/firewall.sh
    ```
 4. Push branch, buka PR ke `main`. **Jangan push langsung ke `main`.**
-5. Merge lewat PR. Push ke `main` yang menyentuh `infra/**` memicu
-   `infra-deploy.yml` (validasi → test → sync ke orangevps → reload Caddy →
-   verifikasi rute).
+5. Merge lewat PR. Push ke `main` yang menyentuh `infra/**` atau
+   `.github/workflows/infra-deploy.yml` memicu `infra-deploy.yml` (validasi →
+   test → sync ke orangevps → reload Caddy → verifikasi rute).
 
 ## Struktur
 
