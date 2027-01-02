@@ -125,6 +125,13 @@ GATEWAY_GUILD_SETTLE_SEC="${GATEWAY_GUILD_SETTLE_SEC:-120}"
 # hours against a 5-minute timer means a day-long outage produces ~4 messages,
 # not ~288. 0 disables the reminder entirely (post once, never again).
 REMINDER_SEC="${REMINDER_SEC:-21600}"
+# Deploy lock written by GMW's deploy-direct.sh while restarting units.
+DEPLOY_LOCK="${DEPLOY_LOCK:-/run/gmw-deploy.lock}"
+DEPLOY_LOCK_MAX_AGE_SEC="${DEPLOY_LOCK_MAX_AGE_SEC:-600}"
+# Short re-check window for transient restart states (deactivating/activating/
+# inactive/HTTP 000) so a 4-second deploy restart never triggers a false RED.
+RESTART_GRACE_SEC="${RESTART_GRACE_SEC:-30}"
+RESTART_POLL_SEC="${RESTART_POLL_SEC:-2}"
 
 WEBHOOK_KEY=pr_agent_discord_webhook_url
 
@@ -132,6 +139,22 @@ log() { printf '%s %s\n' "$(date -Is)" "$*" >>"$LOG"; }
 
 # Milliseconds since epoch, to compare against the report's epoch-ms stamps.
 now_ms() { date +%s%3N; }
+
+check_deploy_lock() {
+  [[ -f "$DEPLOY_LOCK" ]] || return 0
+  local mtime age
+  mtime="$(stat -c %Y "$DEPLOY_LOCK" 2>/dev/null || true)"
+  if [[ "$mtime" =~ ^[0-9]+$ ]]; then
+    age=$(( $(date +%s) - mtime ))
+    if (( age < DEPLOY_LOCK_MAX_AGE_SEC )); then
+      log "SKIP: deploy in progress (${DEPLOY_LOCK}, ${age}s old) — claiming nothing"
+      exit 0
+    fi
+    log "WARN: ignoring stale deploy lock (${DEPLOY_LOCK}, ${age}s old)"
+  fi
+}
+
+check_deploy_lock
 
 # --- secrets: ONE fetch, for the only value bws-exec cannot provide --------
 export BWS_ACCESS_TOKEN="${BWS_ACCESS_TOKEN:-$(tr -d '\r\n' </etc/bws-token 2>/dev/null || true)}"
@@ -280,6 +303,9 @@ check_units() {
 
 check_http() {
   local code
+  # When the main unit is down/restarting, check_units already reports it;
+  # probing :4001 only adds duplicate noise for the same cause.
+  [[ "${UNIT_STATE[$UNIT]-}" == "active" ]] || return 0
   code="$(curl -s -o /dev/null -w '%{http_code}' -m 10 "$HEALTH_URL" 2>/dev/null)"
   [[ "$code" == "200" ]] ||
     add_problem "http:health" \
@@ -503,11 +529,42 @@ check_backlog() {
       "${backlog} message(s) queued for more than ${BACKLOG_MINUTES} min — moderation worker is not draining the queue"
 }
 
-check_units
-check_http
-check_reverb
-check_gateway
-check_backlog
+run_checks() {
+  check_units
+  check_http
+  check_reverb
+  check_gateway
+  check_backlog
+}
+
+has_transient_liveness_fault() {
+  local c
+  for c in "${codes[@]}"; do
+    case "$c" in
+      unit:*:activating | unit:*:deactivating | unit:*:reloading | unit:*:inactive | http:health | reverb:unreachable)
+        return 0
+        ;;
+    esac
+  done
+  return 1
+}
+
+run_checks
+if (( RESTART_GRACE_SEC > 0 )) && has_transient_liveness_fault; then
+  log "transient liveness fault (${codes[*]}) — re-checking for up to ${RESTART_GRACE_SEC}s in case of restart"
+  deadline=$(( $(date +%s) + RESTART_GRACE_SEC ))
+  while (( $(date +%s) < deadline )); do
+    sleep "$RESTART_POLL_SEC"
+    check_deploy_lock
+    problems=()
+    codes=()
+    UNIT_STATE=()
+    run_checks
+    if ! has_transient_liveness_fault; then
+      break
+    fi
+  done
+fi
 
 # --- dedup + dispatch -----------------------------------------------------
 # State is three lines:

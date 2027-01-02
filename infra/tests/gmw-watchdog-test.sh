@@ -158,6 +158,18 @@ unit=""
 for a in "\$@"; do case "\$a" in -p|--value|-q|--quiet|show|is-active) ;; *) unit="\$a" ;; esac; done
 case "\$*" in
   *is-active*)
+    if [[ -n "\${SYSTEMCTL_STATES_FILE:-}" && -f "\$SYSTEMCTL_STATES_FILE" ]]; then
+      n_file="$WORK/systemctl-call-\$unit"
+      n=\$(( \$(cat "\$n_file" 2>/dev/null || echo 0) + 1 ))
+      echo "\$n" >"\$n_file"
+      line="\$(grep -E "^\${unit}=" "\$SYSTEMCTL_STATES_FILE" | sed -n "\${n}p" || true)"
+      [[ -z "\$line" ]] && line="\$(grep -E "^\${unit}=" "\$SYSTEMCTL_STATES_FILE" | tail -n 1 || true)"
+      if [[ -n "\$line" ]]; then
+        st="\${line#*=}"
+        echo "\$st"
+        [[ "\$st" == "active" ]] && exit 0 || exit 3
+      fi
+    fi
     for u in \${SYSTEMCTL_INACTIVE//,/ }; do
       [[ -n "\$u" && "\$u" == "\$unit" ]] && { echo inactive; exit 3; }
     done
@@ -198,8 +210,11 @@ invoke() { # invoke <fail_on> <status-json> [backlog] [status_url_override]
   BWS_STUB_FAIL_ON="${1:-}" \
     DATABASE_URL="postgres://stub/stub" PSQL_BACKLOG="${3:-0}" \
     STATE_DIR="$WORK/state" LOG="$WORK/log" BWS="$WORK/bin/bws" \
-    HEALTH_URL="$HEALTH_URL" STATUS_URL="${4:-$STATUS_URL}" \
+    HEALTH_URL="${HEALTH_URL_OVERRIDE:-$HEALTH_URL}" STATUS_URL="${4:-$STATUS_URL}" \
     REVERB_URL="${REVERB_URL:-$REVERB_PROBE_URL}" \
+    DEPLOY_LOCK="${DEPLOY_LOCK:-$WORK/deploy.lock}" \
+    RESTART_GRACE_SEC="${RESTART_GRACE_SEC:-0}" \
+    RESTART_POLL_SEC="${RESTART_POLL_SEC:-0}" \
     MUTATION_TOKEN="${MUTATION_TOKEN-stub-token}" \
     CURL_LOG="$WORK/curl-args" SYSTEMCTL_SEEN="$WORK/systemctl-seen" \
     UNIT="gmw" REVERB_UNIT="gmw-reverb" \
@@ -207,7 +222,7 @@ invoke() { # invoke <fail_on> <status-json> [backlog] [status_url_override]
 }
 fresh() {
   : >"$CAPTURE"; echo 0 >"$WORK/bws-calls"
-  rm -f "$WORK/state/state" "$WORK/log" "$WORK/psql-sql" "$WORK/curl-args" "$WORK/systemctl-seen"
+  rm -f "$WORK/state/state" "$WORK/log" "$WORK/psql-sql" "$WORK/curl-args" "$WORK/systemctl-seen" "$WORK/deploy.lock" "$WORK/states.txt" "$WORK"/systemctl-call-*
   printf '200' >"$WORK/status.code"
 }
 reds() { grep -c '🔴' "$CAPTURE" 2>/dev/null || true; }
@@ -509,6 +524,52 @@ if [[ "${SHOW_MESSAGES:-0}" == "1" ]]; then
   echo "=== the RECOVERY message, as posted ==="
   grep '🟢' "$CAPTURE" | tail -1
 fi
+
+echo "=== deploy lock skips run without calling Bitwarden ==="
+fresh
+touch "$WORK/deploy.lock"
+SYSTEMCTL_INACTIVE="gmw,gmw-reverb" invoke "" "$(status_json)"
+SYSTEMCTL_INACTIVE=""
+check "fresh deploy lock produces no RED" 0 "$(reds)"
+check "fresh deploy lock skips Bitwarden" 0 "$(calls)"
+check "fresh deploy lock logged SKIP" 1 "$(logcount 'deploy in progress')"
+check "fresh deploy lock leaves state untouched" 0 "$( [[ -f "$WORK/state/state" ]] && echo 1 || echo 0 )"
+
+echo "=== stale deploy lock is ignored ==="
+fresh
+touch -d '20 minutes ago' "$WORK/deploy.lock"
+SYSTEMCTL_INACTIVE="gmw" invoke "" "$(status_json)"
+SYSTEMCTL_INACTIVE=""
+check "stale deploy lock still alerts" 1 "$(reds)"
+
+echo "=== restart grace suppresses brief deactivating/inactive window ==="
+fresh
+cat >"$WORK/states.txt" <<'ST'
+gmw=deactivating
+gmw-reverb=inactive
+gmw=active
+gmw-reverb=active
+ST
+SYSTEMCTL_STATES_FILE="$WORK/states.txt" RESTART_GRACE_SEC=5 RESTART_POLL_SEC=0 invoke "" "$(status_json)"
+check "brief restart produces no RED" 0 "$(reds)"
+check "logged transient re-check" 1 "$(logcount 'transient liveness fault')"
+
+echo "=== stuck deactivating past grace alerts without duplicate health noise ==="
+fresh
+cat >"$WORK/states.txt" <<'ST'
+gmw=deactivating
+gmw-reverb=active
+ST
+SYSTEMCTL_STATES_FILE="$WORK/states.txt" RESTART_GRACE_SEC=1 RESTART_POLL_SEC=0 invoke "" "$(status_json)"
+check "stuck deactivating produces one RED" 1 "$(reds)"
+check "names deactivating unit" 1 "$(count_in "unit gmw is 'deactivating'" "$CAPTURE")"
+check "does not duplicate backend health" 0 "$(count_in 'backend health' "$CAPTURE")"
+
+echo "=== active unit with unreachable health still alerts ==="
+fresh
+HEALTH_URL_OVERRIDE="http://127.0.0.1:1/health" invoke "" "$(status_json)"
+check "unreachable health produces one RED" 1 "$(reds)"
+check "names backend health" 1 "$(count_in 'backend health' "$CAPTURE")"
 
 echo
 printf 'PASS=%s FAIL=%s\n' "$PASS" "$FAIL"
